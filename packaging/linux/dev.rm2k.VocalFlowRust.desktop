@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=VocalFlow
+Comment=Local dictation and project prompts
+Exec=vocalflow
+Icon=audio-input-microphone
+Categories=Audio;Utility;
+Terminal=false
+StartupWMClass=dev.rm2k.VocalFlowRust

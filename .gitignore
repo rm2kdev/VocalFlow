@@ -1,9 +1,7 @@
-.build/
-.swiftpm/
+/target/
+/dist/
+/.macos-sign-identity
 .DS_Store
-dist/
 .vocalflow/
 .env
 .env.*
-*.xcuserstate
-xcuserdata/

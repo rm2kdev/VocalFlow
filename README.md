@@ -1,68 +1,137 @@
 # VocalFlow
 
-VocalFlow is a macOS menu bar app that turns speech into text or a prompt for the project you’re working on. Hold **Right Control** to dictate. Tap **Option** while recording to bring in your project’s goals, decisions and open questions.
+VocalFlow is a menu bar and system tray app for macOS, Windows and Linux. Hold **Right Control** to dictate into an editor, or tap once to start and again to finish. Speech recognition runs locally with Fluid Speech Pro. The app uses Rust and GPUI.
+
+Tap **Option** or **Alt** while recording to turn your dictation into a project prompt. VocalFlow gives your selected command-line agent the transcript and the project’s `.vocalflow/Idea.md`. It saves the updated idea alongside your work and leaves the prompt in your editor for review.
 
 <img src="Docs/Dictation.png" width="288" alt="Local dictation with a live transcript and microphone levels"> <img src="Docs/Project.png" width="288" alt="The same recording switched to the Trail Maps project">
 
-## Why use projects?
+[Build VocalFlow](#build) · [First recording](#first-recording) · [User guide](Docs/Guide.md) · [Privacy and insertion](#automatic-insertion)
 
-[Wispr Flow](https://wisprflow.ai/) and [FluidVoice](https://fluidvoice.com/) help you turn speech into polished text in the app you’re using. VocalFlow also handles everyday dictation. Its project mode is for the moment you want to say *“Actually, let’s change how that works”* without explaining the whole project again.
+## Upgrading from the Mac app
 
-Each project has its own **`.vocalflow/Idea.md`**. This plain Markdown file is the source of truth for what you want to build. You can open it from **Projects**, read it and edit it yourself. It stays with the project when you switch chats or AI tools.
+Quit earlier copies before launching VocalFlow. The app reads existing project folders. On macOS it imports the original app’s connected folders, remembered project, activation key and project switching preference if no Rust settings exist. Existing preferences and shared model files stay in place. Review CLI settings and grant permissions for the new app. Users of the Rust preview keep the same settings directory and bundle identifier.
 
-When you finish speaking, your chosen agent uses the current dictation and that one file to produce two separate results.
+## Speech model
 
-- **A focused prompt** for the change you just described. VocalFlow inserts it in your original text field and leaves it there for you to review and send.
-- **An updated `Idea.md`** for the next conversation. The agent is asked to keep earlier decisions, apply explicit corrections and flag anything you haven’t decided.
+**macOS** uses the original [Fluid Speech Pro 1.0.0 Core ML archive](https://models.fluidvoice.com/parakeet/fluid-pro/1.0.0/fluid-parakeet-pro-coreml.tar) and runs the four compiled networks through Core ML. At launch it checks the following folders under `~/Library/Application Support` in order. The last two locations are read-only to VocalFlow.
 
-### An example
+- `VocalFlowRust/Models/fluid-parakeet-pro-coreml`
+- `VocalFlow/Models/fluid-parakeet-pro-coreml`
+- `FluidAudio/Models/fluid-parakeet-pro-coreml`
 
-Imagine you’re building a hiking app. Your project file says that trail maps work offline and can only be downloaded over Wi-Fi.
+The [Core ML loader](src/speech/coreml.rs) verifies the 652,482,560-byte download against SHA-256 `f7af24d8352757b088dd18d150dfbbd2adf37f1d5013ebb036674f507a794333`. It checks a pinned manifest and the hash and size of each model file before loading an existing or imported folder.
 
-**You say**
+**Windows and Linux** run [FluidVoice Labs’ official int8 ONNX export](https://huggingface.co/FluidVoice-Labs/fluid-speech-pro-onnx/tree/fa588e9f87f1b9ad0ca2e2d8f7eaf84dc3803581) with sherpa-onnx. The [ONNX loader](src/speech/onnx.rs) pins the revision, sizes and hashes of seven files totaling about 801 MB. The model lives in `VocalFlowRust/Models/fluid-speech-pro-onnx`. Differences in precision and decoding can affect individual transcripts. Building with `--features portable` selects this backend for testing on macOS.
 
-> Actually, let people use mobile data if they ask. I’m still deciding whether we should remember that choice.
+## Build
 
-**A possible prompt in your editor**
-
-> Keep Wi-Fi as the default for trail map downloads. Let hikers choose to use mobile data for a download. Maps must still work offline. One question remains open. Should the app remember that choice for future downloads?
-
-**What carries forward**
-
-The project file now describes Wi-Fi as the default, records the mobile data option and keeps the question about remembering it open. The next time you talk about downloads, you can pick up there. Switch to another project and it uses its own decisions.
-
-## Get started
-
-You’ll need an Apple silicon Mac running macOS 15 or later, Xcode with Swift 6 and about 1.5 GB free for speech model setup.
+Run the platform instructions from the repository root with current stable Rust installed through [rustup](https://rustup.rs). The first Cargo build downloads the dependencies in Cargo.lock. The ONNX build also fetches the native sherpa-onnx libraries. No speech model is bundled.
 
 ```sh
 git clone https://github.com/rm2kdev/VocalFlow.git
 cd VocalFlow
-Scripts/build.sh
-open dist/VocalFlow.app
 ```
 
-1. Open **Capture** in the menu bar app. Enable **Microphone**, **Input Monitoring** and **Accessibility**. Choose **Quit & Reopen** if prompted. The build is ad hoc signed, so macOS may ask again after a rebuild. See the [permission guide](Docs/Guide.md#start-here) if a switch looks enabled but the shortcut doesn’t work.
-2. Under **Speech**, choose **Get model…** and confirm the 652 MB download, or use a verified copy already on your Mac. FluidVoice is optional.
-3. Click a text field, hold **Right Control**, speak and release. For hands-free recording, tap once to start and again to finish. **Esc** cancels.
-4. For project prompts, sign in to [a supported command-line agent](Docs/Guide.md#agent-setup-and-data-boundary) and select it in **Agent**. Choose **Projects → Connect folder** for each project. VocalFlow supports Codex, Claude Code, OpenCode and custom adapters.
+### macOS
 
-### Switch projects or return to Dictation
+Use macOS 15 or later on Apple silicon with Xcode and its command line tools. For repeat local builds, save the name or SHA-1 identifier of an installed Apple Development signing identity in the ignored file `.macos-sign-identity` at this folder’s root. You can also set `SIGN_IDENTITY` to override it. If neither is configured, the build script uses an ad hoc signature. It uses runtime Metal shader compilation for GPUI.
 
-Every recording starts in **Dictation**. Tap **Option (Alt)** to recall your last project. Keep tapping to visit the other projects and return to **Dictation**. With one project, a second tap takes you straight back. You can also click any row in the recording window.
+```sh
+source "$HOME/.cargo/env"
+packaging/macos/build.sh
+open "dist/VocalFlow.app"
+```
 
-<img src="Docs/NextDictation.png" width="288" alt="Studio selected with Option pointing to Dictation"> <img src="Docs/BackToDictation.png" width="288" alt="After one more Option tap, Dictation is selected and processing stays local">
+Open Capture and grant Microphone and Input Monitoring. Accessibility enables automatic insertion. Reopen the app after granting access. The keyboard check requires a working listen-only listener for modifier changes and key presses and releases. Refresh retries this check. A switched-on permission with a missing listener requires a relaunch. On macOS 27, look for Accessibility in Device Control and Data Access.
 
-The final choice applies to the **whole recording**. Finish in Dictation and VocalFlow inserts your words locally without calling an agent or changing any project.
+When changing signatures or updating an ad hoc build, macOS can retain the old entry. In the app’s permission guide use **Show in Finder** or **Copy app path**. After a restart, if the entry is still stale, remove only **VocalFlow** from the affected Input Monitoring or Accessibility list and add the exact new bundle again. The original Swift app has a separate identifier.
 
-## What stays on your Mac?
+### Windows
 
-Speech recognition runs locally. Plain dictation never calls an agent. VocalFlow saves no recording history or raw transcripts. If something fails, you have up to five minutes to copy or retry the result held in memory.
+Use the stable MSVC Rust toolchain, Visual Studio Build Tools with Desktop development with C++, a Windows SDK, CMake and LLVM with libclang. Run in a Developer PowerShell. Set LIBCLANG_PATH to the directory containing libclang.dll if LLVM was installed elsewhere.
 
-In project mode, VocalFlow sends the selected agent your latest dictation and the full contents of that project’s `Idea.md`, along with the [editing instructions](Sources/FlowCore/Translator.swift). It doesn’t send audio or scan your project folder. Your agent may use a cloud provider. Review its settings and check the generated prompt and project file for mistakes.
+```powershell
+$env:LIBCLANG_PATH = "C:\Program Files\LLVM\bin"
+cargo build --release --locked
+.\target\release\vocalflow.exe
+```
 
-[Shortcuts and recovery](Docs/Guide.md#recording-and-switching-projects) · [Project files](Docs/Guide.md#projects-and-privacy) · [Speech model setup](Docs/Guide.md#speech-model-setup) · [Development and tests](Docs/Guide.md#development-and-verification)
+Enable microphone access for desktop apps. Select a native .exe for an agent. If the command on PATH is an npm .cmd launcher, browse to the actual executable.
 
-## License
+### Linux
 
-VocalFlow is released under the [MIT License](LICENSE). FluidVoice Labs’ Fluid Speech Pro model is available separately under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/). See [model credits and verification](Docs/Guide.md#speech-model-investigation-and-attribution).
+On Ubuntu 24.04, review and run the dependency script. Use a desktop with Vulkan support, a working default ALSA input and an XDG file chooser portal. The tray needs AppIndicator support.
+
+```sh
+bash packaging/linux/dependencies.sh
+cargo build --release --locked
+./target/release/vocalflow
+```
+
+For a per-user desktop entry, place the binary on PATH and copy [the desktop file](packaging/linux/dev.rm2k.VocalFlowRust.desktop) into ~/.local/share/applications. Under X11 the app uses your current keyboard mapping. On Wayland, use **Enable shortcuts** each launch to connect to the desktop’s GlobalShortcuts portal. The desktop controls which shortcuts can be registered. If unsupported, use the recording window and tray controls. Window positioning and focus are compositor-dependent.
+
+## Menu bar and system tray
+
+Open the waveform menu to see your activation key. **Projects…** opens the folder list and **Settings…** opens Capture. When project switching is enabled and you have connected folders, **Option opens** (or **Alt opens**) lets you choose the first shortcut target. A checkmark shows the remembered folder. Projects with identical names include their parent paths. Each recording still starts in Dictation.
+
+The icon turns red while recording. Choose **Finish recording** to process your audio or **Cancel** to stop. While processing, a folder icon indicates project mode. Project selection in the menu is disabled during recording and processing. Use the recording panel or shortcut to change the current recording’s destination.
+
+## First recording
+
+1. Check **Capture → Speech**. If the status says **Verified**, the model is ready. Otherwise open **Get model…** to confirm the download or import a complete model folder. The command-line equivalent is `vocalflow --import-model /path/to/model-directory`. New copies are staged and verified before installation.
+2. Place the caret in an editable field. Hold **Right Ctrl** for at least 320 ms and release to finish. A quick tap locks recording until the next tap. Choose another activation key if this conflicts with your keyboard layout. On Wayland use the shortcuts approved by the desktop. The tray command and the **Start dictation** button on Windows and Linux work without a global shortcut and return the result for copying.
+3. Tap **Option / Alt** during a recording to cycle through the remembered project, other connected folders and Dictation. You can also click the mode to select a project. Only the selection at finish matters. Every capture begins in Dictation. Use **Esc** or × to cancel. The app never presses Return.
+
+On macOS, the bar opens on the screen containing the pointer when you start dictating. The bar stays on that display as the live transcript and project picker expand. Move the pointer to the desired screen before pressing the shortcut.
+
+Audio stays in memory for at most 30 minutes of recording at 16 kHz mono. Previews use a rolling ten seconds. The final pass uses the full clip. The optional English filler filter can change deliberate hesitations. The result of a failed step is available in memory for five minutes. Retry resumes at the failed stage and returns text for manual copying. Cancellation cannot recall a request already sent or reverse an update already committed.
+
+### Automatic insertion
+
+VocalFlow checks the focused field, selection and original value before insertion and reads back the result. Password fields and unsupported editors fall back to **Copy**. Focus changes between checks can be missed. If verification fails, inspect the destination before pasting. An explicit **Copy** replaces clipboard contents.
+
+On macOS, standard fields with a writable `AXSelectedText` receive a direct selection replacement. For Hermes, VocalFlow prefers the app’s native **Edit → Paste** command. If that command is unavailable before dispatch, VocalFlow uses the same targeted Command-V as for ChatGPT, web editors and fields that only expose a writable `AXValue`. It never sends Return or automatically retries an unconfirmed insertion. The editor has up to 820 ms to report the change. In Hermes, click inside **Message Hermes** before recording. VocalFlow checks that the draft persists after clipboard restoration. If the field clears or focus changes during verification, check the draft before using **Copy**.
+
+For either paste method, VocalFlow temporarily puts the transcript on the local clipboard. It restores the previous items when verified or after approximately 420 ms, provided there has been no newer copy. Clipboard utilities may see the temporary text. If VocalFlow detects concealed data, unavailable formats or more than 32 MiB of clipboard data, it offers manual copying instead.
+
+Windows supports classic Win32 Edit controls. Linux supports AT-SPI editable text and entry controls with an unselected caret.
+
+### Project mode
+
+**Projects → Connect folder** creates or reconnects a local .vocalflow directory containing project.json, Idea.md and .gitignore. Disconnect leaves the files intact. Keep the original folder path. Project identity, redirects and intervening edits are checked before replacement. There is no revision history. Review changes and back up important files.
+
+Select a trusted Codex, Claude Code, OpenCode or custom executable in **Agent**. Authenticate in the CLI first. Plain Dictation never runs an agent. Project mode sends [the editing instructions](src/instructions.txt) and one JSON object with currentDictation and existingIdea over stdin in a temporary directory. There is no folder scan or audio upload. Your CLI can still use its own credentials, network, settings and logs. OpenCode must confirm memory-only storage. Custom arguments are a literal JSON string array stored in preferences. Keep secrets out of arguments.
+
+An adapter must print a single JSON response within 180 seconds and 8 MiB.
+
+```json
+{"prompt":"Use blue for the settings button.","idea":"# Settings\nThe settings button is blue.","questions":[]}
+```
+
+The app writes the complete replacement idea atomically and offers the focused prompt for insertion. An invalid response keeps the previous file. On retry, the selected CLI can change, while the captured project stays fixed.
+
+### Storage and verification
+
+The app keeps `settings.json` and any private model installation in `VocalFlowRust` under the system local data directory. An invalid model folder that needs replacing is preserved under `Models/previous-<uuid>`. This is ~/Library/Application Support on macOS, %LOCALAPPDATA% on Windows and $XDG_DATA_HOME or ~/.local/share on Linux. The project folder holds its own files. No recording history is written by the app.
+
+```sh
+cargo fmt --check
+cargo clippy --locked --all-targets -- -D warnings
+cargo test --release --locked
+```
+
+The real speech test is opt-in. On macOS with a verified model in one of the locations above, generate the synthetic 16 kHz mono PCM fixture and run the test as follows.
+
+```sh
+mkdir -p target/fixture
+say --file-format=WAVE --data-format=LEI16@16000 -o target/fixture/speech.wav \
+  "Please add a blue button to the project settings and keep the existing keyboard shortcuts."
+cargo test --release --locked real_speech -- --ignored
+```
+
+To run the same test through ONNX, put the seven required files in `target/fluid-onnx/` and run `cargo test --release --locked --features portable real_speech -- --ignored` with the same WAV file.
+
+The test checks dictation, silence and, on Unix, project refinement with a local fixture CLI. No signed-in account is used. [Native CI](.github/workflows/build.yml) builds and tests each target on its own runner. Before distributing builds, verify microphone permission, tap and hold, project switching, cancellation, changed-focus recovery and draft insertion on each target desktop.
+
+VocalFlow is [MIT licensed](LICENSE). [Fluid Speech Pro by FluidVoice Labs](https://fluidvoice.com/fluid/blog/fluidspeech-pro) is based on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra. VocalFlow uses the published weights unchanged under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).
