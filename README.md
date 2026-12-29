@@ -10,7 +10,7 @@ Tap **Option** or **Alt** while recording to turn your dictation into a project 
 
 ## Upgrading from the Mac app
 
-Quit earlier copies before launching VocalFlow. The app reads existing project folders. On macOS it imports the original app’s connected folders, remembered project, activation key and project switching preference if no Rust settings exist. Existing preferences and shared model files stay in place. Review CLI settings and grant permissions for the new app. Users of the Rust preview keep the same settings directory and bundle identifier.
+Quit earlier copies before launching VocalFlow. The app reads existing project folders. If you connected a folder inside an old `.build` directory, keep the folder and its hidden `.vocalflow` files when cleaning up the old build. On macOS it imports the original app’s connected folders, remembered project, activation key and project switching preference if no Rust settings exist. Existing preferences and shared model files stay in place. Review CLI settings and grant permissions for the new app. Users of the Rust preview keep the same settings directory and bundle identifier.
 
 ## Speech model
 
@@ -91,9 +91,9 @@ Audio stays in memory for at most 30 minutes of recording at 16 kHz mono. Previe
 
 VocalFlow checks the focused field, selection and original value before insertion and reads back the result. Password fields and unsupported editors fall back to **Copy**. Focus changes between checks can be missed. If verification fails, inspect the destination before pasting. An explicit **Copy** replaces clipboard contents.
 
-On macOS, standard fields with a writable `AXSelectedText` receive a direct selection replacement. For Hermes, VocalFlow prefers the app’s native **Edit → Paste** command. If that command is unavailable before dispatch, VocalFlow uses the same targeted Command-V as for ChatGPT, web editors and fields that only expose a writable `AXValue`. It never sends Return or automatically retries an unconfirmed insertion. The editor has up to 820 ms to report the change. In Hermes, click inside **Message Hermes** before recording. VocalFlow checks that the draft persists after clipboard restoration. If the field clears or focus changes during verification, check the draft before using **Copy**.
+On macOS, standard fields with a writable `AXSelectedText` receive a direct selection replacement. For Hermes, ChatGPT and Codex, VocalFlow prefers the app’s native **Edit → Paste** command. If that command is unavailable before dispatch, VocalFlow uses the same targeted Command-V as for web editors and fields that only expose a writable `AXValue`. It never sends Return or automatically retries an unconfirmed insertion. The editor has up to 1.8 seconds to report the change. In Hermes, click inside **Message Hermes** before recording. VocalFlow checks that the draft persists after clipboard restoration. If the field clears or focus changes during verification, check the draft before using **Copy**.
 
-For either paste method, VocalFlow temporarily puts the transcript on the local clipboard. It restores the previous items when verified or after approximately 420 ms, provided there has been no newer copy. Clipboard utilities may see the temporary text. If VocalFlow detects concealed data, unavailable formats or more than 32 MiB of clipboard data, it offers manual copying instead.
+For either paste method, VocalFlow temporarily puts the transcript on the local clipboard. It restores the previous items once the editor responds or after approximately 1.2 seconds, provided there has been no newer copy. Clipboard utilities may see the temporary text. If VocalFlow detects concealed data, unavailable formats or more than 32 MiB of clipboard data, it offers manual copying instead.
 
 Windows supports classic Win32 Edit controls. Linux supports AT-SPI editable text and entry controls with an unselected caret.
 

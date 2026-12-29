@@ -114,16 +114,23 @@ fn paste_command(id: Option<&str>, enabled: impl FnOnce() -> bool) -> bool {
     id == Some("paste:") && enabled()
 }
 
-fn hermes_paste_item(app: &CFType) -> Option<CFType> {
+fn native_paste_item(app: &CFType) -> Option<CFType> {
     // Use the native selector, independent of menu language or keyboard layout.
     // Do not open menus, change focus or walk the conversation's web content.
+    let deadline = Instant::now() + Duration::from_millis(150);
     let bar = attr(app, "AXMenuBar")?;
     for top in menu_children(&bar) {
+        if Instant::now() >= deadline {
+            return None;
+        }
         for menu in menu_children(&top) {
             if string(&menu, "AXRole").as_deref() != Some("AXMenu") {
                 continue;
             }
             for item in menu_children(&menu) {
+                if Instant::now() >= deadline {
+                    return None;
+                }
                 let id = string(&item, "AXIdentifier");
                 let enabled = || {
                     attr(&item, "AXEnabled")
@@ -170,7 +177,7 @@ pub struct Target {
     value: String,
     range: CFRange,
     paste: bool,
-    hermes: bool,
+    chat: bool,
 }
 // Electron can initially expose the whole document as the focused element.
 // Give its accessibility tree time to populate without blocking the mic.
@@ -179,6 +186,7 @@ pub struct PendingFocus {
     pid: i32,
     app: CFType,
     window: CFType,
+    bundle: String,
     expires: Instant,
     next: Instant,
 }
@@ -188,6 +196,29 @@ fn is_text(role: &str) -> bool {
 }
 fn loading(role: Option<&str>) -> bool {
     matches!(role, None | Some("AXWebArea" | "AXGroup" | "AXWindow"))
+}
+
+fn is_composer(bundle: &str, label: &str) -> bool {
+    match bundle {
+        HERMES => label == "Message Hermes",
+        "com.openai.codex" => matches!(label, "Message Codex" | "Ask Codex"),
+        "com.openai.chat" | "com.openai.chatgpt" => {
+            matches!(label, "Message ChatGPT" | "Ask anything")
+        }
+        _ => false,
+    }
+}
+
+fn composer_label(bundle: &str, field: &CFType) -> bool {
+    ["AXDescription", "AXPlaceholderValue", "AXTitle"]
+        .iter()
+        .filter_map(|key| string(field, key))
+        .any(|label| is_composer(bundle, &label))
+}
+
+// A timed-out AX read can be repeated before dispatch. A mismatch is final.
+fn validate_before_write(mut read: impl FnMut() -> Option<bool>) -> bool {
+    read().or_else(read) == Some(true)
 }
 
 impl PendingFocus {
@@ -211,12 +242,10 @@ impl PendingFocus {
         let field = field?;
         // Only the message composer can be acquired late. A user switching
         // to Search or a different control cancels this attempt.
-        if role.as_deref() != Some("AXTextArea")
-            || string(&field, "AXDescription").as_deref() != Some("Message Hermes")
-        {
+        if role.as_deref() != Some("AXTextArea") || !composer_label(&state.bundle, &field) {
             return None;
         }
-        Target::from_field(state.pid, state.app, state.window, field, HERMES)
+        Target::from_field(state.pid, state.app, state.window, field, &state.bundle)
     }
 }
 
@@ -251,7 +280,7 @@ impl Target {
             AXUIElementSetMessagingTimeout(raw, 0.15);
             CFType::wrap_under_create_rule(raw.cast())
         };
-        if bundle == HERMES {
+        if chat_client(&bundle) {
             // Ask Electron to expose its web controls before querying focus.
             unsafe {
                 AXUIElementSetAttributeValue(
@@ -263,13 +292,15 @@ impl Target {
         }
         let window = attr(&app, "AXFocusedWindow")?;
         let field = attr(&app, "AXFocusedUIElement");
-        if bundle == HERMES && loading(field.as_ref().and_then(|f| string(f, "AXRole")).as_deref())
+        if chat_client(&bundle)
+            && loading(field.as_ref().and_then(|f| string(f, "AXRole")).as_deref())
         {
             let now = Instant::now();
             *pending = Some(PendingFocus {
                 pid,
                 app,
                 window,
+                bundle,
                 expires: now + Duration::from_millis(450),
                 next: now,
             });
@@ -304,20 +335,45 @@ impl Target {
             value,
             range,
             paste,
-            hermes: bundle == HERMES,
+            chat: chat_client(bundle),
         })
     }
 
-    fn focused(&self) -> bool {
-        same_window(self.pid, &self.app, &self.window)
-            && attr(&self.app, "AXFocusedUIElement").as_ref() == Some(&self.field)
-            && string(&self.field, "AXSubrole").as_deref() != Some("AXSecureTextField")
+    // A missing AX reply is not evidence that the user switched fields.
+    // Keep the original identity on a timeout, but never write until every
+    // required attribute has been read again and still matches.
+    fn focused(&self) -> Option<bool> {
+        if !accessibility()
+            || NSWorkspace::sharedWorkspace()
+                .frontmostApplication()?
+                .processIdentifier()
+                != self.pid
+            || attr(&self.app, "AXFocusedWindow")? != self.window
+            || attr(&self.app, "AXFocusedUIElement")? != self.field
+        {
+            return Some(false);
+        }
+        Some(string(&self.field, "AXSubrole").as_deref() != Some("AXSecureTextField"))
     }
 
-    pub fn valid(&self) -> bool {
-        self.focused()
-            && editor_range(&self.value, selection(&self.field), self.paste) == Some(self.range)
-            && string(&self.field, "AXValue").as_ref() == Some(&self.value)
+    fn unchanged(&self) -> Option<bool> {
+        if !self.focused()? || string(&self.field, "AXValue")? != self.value {
+            return Some(false);
+        }
+        let reported = selection(&self.field);
+        let current = editor_range(&self.value, reported, self.paste);
+        if reported.is_some() && current.is_none() {
+            return Some(false);
+        }
+        Some(current? == self.range)
+    }
+
+    pub fn changed(&self) -> bool {
+        self.unchanged() == Some(false)
+    }
+
+    fn valid(&self) -> bool {
+        validate_before_write(|| self.unchanged())
     }
 
     pub fn insert(self, text: &str) -> Result<Option<Insertion>> {
@@ -333,8 +389,8 @@ impl Target {
         let clipboard = if self.paste {
             let mut board =
                 Clipboard::write(NSPasteboard::generalPasteboard(), text, || self.valid())?;
-            let command = if self.hermes {
-                hermes_paste_item(&self.app)
+            let command = if self.chat {
+                native_paste_item(&self.app)
             } else {
                 None
             };
@@ -383,7 +439,10 @@ const CHANGED: &str = "The original field, selection or clipboard changed. Copy 
 const UNAVAILABLE: &str = "Paste is unavailable. Copy your result.";
 const PROTECTED: &str = "The clipboard could not be preserved. Copy your result manually.";
 const RESTORE: Duration = Duration::from_millis(420);
-const DEADLINE: Duration = Duration::from_millis(820);
+// Keep a slow editor from reading the previous clipboard before it has
+// consumed the paste. A matching draft releases the clipboard earlier.
+const PASTE_GRACE: Duration = Duration::from_millis(1200);
+const DEADLINE: Duration = Duration::from_millis(1800);
 
 fn write_items(board: &NSPasteboard, items: &[Retained<NSPasteboardItem>]) -> bool {
     let values = items
@@ -497,14 +556,17 @@ pub struct Insertion {
     matched_since: Option<Duration>,
 }
 
-// Hermes may report an optimistic draft before its web editor reconciles
-// state. Wait through clipboard restoration and require sustained readback.
-fn confirmed(hermes: bool, since: &mut Option<Duration>, elapsed: Duration, matches: bool) -> bool {
+fn restore_due(elapsed: Duration, matched: bool, lost_focus: bool) -> bool {
+    elapsed >= PASTE_GRACE || (elapsed >= RESTORE && (matched || lost_focus))
+}
+
+// Web editors can briefly report a draft that is subsequently rolled back.
+fn confirmed(chat: bool, since: &mut Option<Duration>, elapsed: Duration, matches: bool) -> bool {
     if !matches {
         *since = None;
         return false;
     }
-    if !hermes {
+    if !chat {
         return true;
     }
     let first = *since.get_or_insert(elapsed);
@@ -524,25 +586,29 @@ fn matches_result(original: &str, actual: &str, expected: &str) -> bool {
 impl Insertion {
     pub fn poll(&mut self) -> Option<bool> {
         let elapsed = self.started.elapsed();
-        if elapsed >= RESTORE {
+        if restore_due(elapsed, self.matched_since.is_some(), self.lost_focus) {
             self.clipboard = None;
         }
-        if elapsed < self.next {
+        if elapsed < self.next && elapsed < DEADLINE {
             return None;
         }
         self.next = elapsed + Duration::from_millis(if elapsed.as_millis() < 120 { 8 } else { 48 });
-        self.lost_focus |= !self.target.focused();
         if self.lost_focus {
             return self.clipboard.is_none().then_some(false);
         }
-        let matches = string(&self.target.field, "AXValue")
-            .is_some_and(|actual| matches_result(&self.target.value, &actual, &self.expected));
-        if confirmed(
-            self.target.hermes,
-            &mut self.matched_since,
-            elapsed,
-            matches,
-        ) {
+        match self.target.focused() {
+            Some(false) => {
+                self.lost_focus = true;
+                return self.clipboard.is_none().then_some(false);
+            }
+            None => return (elapsed >= DEADLINE).then_some(false),
+            Some(true) => {}
+        }
+        let Some(actual) = string(&self.target.field, "AXValue") else {
+            return (elapsed >= DEADLINE).then_some(false);
+        };
+        let matches = matches_result(&self.target.value, &actual, &self.expected);
+        if confirmed(self.target.chat, &mut self.matched_since, elapsed, matches) {
             if let Some(board) = &mut self.clipboard {
                 board.posted = None;
             }
@@ -596,6 +662,11 @@ mod tests {
 
     #[test]
     fn chat_targets_require_an_editable_field() {
+        assert!(is_composer("com.openai.chat", "Ask anything"));
+        assert!(is_composer("com.openai.chatgpt", "Message ChatGPT"));
+        assert!(!is_composer("com.openai.chat", "Search"));
+        assert!(!is_composer("com.openai.codex", "Message ChatGPT"));
+        assert!(!is_composer("other", "Ask anything"));
         assert!(chat_client("com.nousresearch.hermes"));
         assert!(chat_client("com.openai.codex"));
         assert!(!chat_client("com.nousresearch.hermes.setup"));
@@ -604,6 +675,18 @@ mod tests {
         assert!(is_text("AXTextArea"));
         assert!(!loading(Some("AXButton")));
         assert!(!loading(Some("AXTextField")));
+    }
+
+    #[test]
+    fn only_an_unanswered_preflight_read_can_be_rechecked() {
+        let mut reads = [None, Some(true)].into_iter();
+        assert!(validate_before_write(|| reads.next().unwrap()));
+        let mut reads = [Some(false), Some(true)].into_iter();
+        assert!(!validate_before_write(|| reads.next().unwrap()));
+        assert_eq!(reads.len(), 1);
+        let mut reads = [None, None, Some(true)].into_iter();
+        assert!(!validate_before_write(|| reads.next().unwrap()));
+        assert_eq!(reads.len(), 1);
     }
 
     #[test]
@@ -644,6 +727,18 @@ mod tests {
         assert!(!confirmed(true, &mut since, ms(520), false));
         assert!(!confirmed(true, &mut since, ms(530), true));
         assert!(confirmed(true, &mut since, ms(800), true));
+    }
+
+    #[test]
+    fn slow_editor_keeps_clipboard_until_consumed_or_timed_out() {
+        let ms = Duration::from_millis;
+        assert!(!restore_due(ms(500), false, false));
+        assert!(restore_due(ms(500), true, false));
+        assert!(restore_due(ms(500), false, true));
+        assert!(restore_due(ms(1200), false, false));
+        let mut since = None;
+        assert!(!confirmed(true, &mut since, ms(1000), true));
+        assert!(confirmed(true, &mut since, ms(1300), true));
     }
 
     #[test]

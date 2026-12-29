@@ -1,4 +1,5 @@
 pub mod icons;
+mod launch;
 #[cfg(target_os = "macos")]
 mod mac_panel;
 mod panel;
@@ -141,6 +142,7 @@ enum Menu {
     #[cfg(target_os = "macos")]
     Permission(&'static str),
     Project(usize),
+    LaunchError,
 }
 #[derive(Clone, Copy)]
 struct Palette {
@@ -178,6 +180,7 @@ struct View {
     colors: Palette,
     edit: Option<Edit>,
     menu: Option<Menu>,
+    launch_error: String,
     buffer: String,
     select_all: bool,
 }
@@ -191,6 +194,7 @@ impl View {
             colors: LIGHT,
             edit: None,
             menu: None,
+            launch_error: String::new(),
             buffer: String::new(),
             select_all: false,
         }
@@ -846,11 +850,10 @@ impl View {
             .iter()
             .find(|p| Some(p.id) == s.settings.active)
         {
-            let project = p.clone();
-            view=view.child(stack().gap(px(6.)).child(label("Project context"))
-                .child(self.pref("file","Idea.md",format!("Open the current vision for {}.",p.name())).child(self.action("Open",move|s|{
-                    if let Err(e)=project.check().and_then(|_|Ok(open::that(project.idea())?)){s.status=e.to_string()}
-                }))).child(line())
+            view = view.child(stack().gap(px(6.)).child(label("Project context"))
+                .child(self.pref("file", "Idea.md", format!("Open the current vision for {}.", p.name()))
+                    .child(self.idea_actions(p,cx)))
+                .child(line())
                 .child(self.note(format!("When you finish, {} receives this file and the whole recording as text. Only the project selected at the end is updated.",s.settings.agent.name())).mt(px(8.))));
         }
         view
@@ -1139,16 +1142,7 @@ impl View {
                         .child(self.note(
                             "This verified copy works offline for live text and final dictation.",
                         ))
-                        .child(row().child(self.action(
-                            if cfg!(target_os = "macos") {
-                                "Show in Finder"
-                            } else {
-                                "Show folder"
-                            },
-                            move |_| {
-                                let _ = open::that(&folder);
-                            },
-                        )));
+                        .child(row().child(self.show_folder(folder, cx)));
                 } else {
                     info = info
                         .child(label("No model installed"))
@@ -1197,10 +1191,16 @@ impl View {
                 }
                 box_view=box_view.child(info).when(!s.status.is_empty(),|e|e.child(self.note(s.status.clone()).text_color(rgb(0xc45721))))
                     .child(self.note(format!("The download comes from {}. VocalFlow verifies the model files before use.",speech::HOST)))
-                    .child(row().gap(px(10.)).text_color(rgb(c.accent)).child(self.press("details",|_|{let _=open::that("https://fluidvoice.com/fluid/blog/fluidspeech-pro");}).child("Model details"))
-                        .child("·").child(self.press("license",|_|{let _=open::that("https://creativecommons.org/licenses/by/4.0/");}).child("CC BY 4.0")))
+                    .child(row().gap(px(10.)).text_color(rgb(c.accent)).child(row().id("details").cursor_pointer().on_click(|_,_,cx|cx.open_url("https://fluidvoice.com/fluid/blog/fluidspeech-pro")).child("Model details"))
+                        .child("·").child(row().id("license").cursor_pointer().on_click(|_,_,cx|cx.open_url("https://creativecommons.org/licenses/by/4.0/")).child("CC BY 4.0")))
                     .child(self.note("Fluid Speech Pro by FluidVoice Labs, based on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra. Weights used unchanged.").text_size(px(11.)))
                     .child(line()).child(controls);
+            }
+            Menu::LaunchError => {
+                box_view = box_view
+                    .child(label("Couldn’t open the requested item"))
+                    .child(font(13.).child(self.launch_error.clone()))
+                    .child(row().justify_end().child(done));
             }
             Menu::Project(i) => {
                 if let Some(p) = s.settings.projects.get(i) {
@@ -1212,16 +1212,7 @@ impl View {
                         .child(
                             row()
                                 .gap(px(8.))
-                                .child(self.action(
-                                    if cfg!(target_os = "macos") {
-                                        "Show in Finder"
-                                    } else {
-                                        "Show folder"
-                                    },
-                                    move |_| {
-                                        let _ = open::that(&folder);
-                                    },
-                                ))
+                                .child(self.show_folder(folder, cx))
                                 .child(div().flex_1())
                                 .child(done)
                                 .child(
@@ -1284,7 +1275,7 @@ impl View {
                     .child(stack().gap(px(8.)).rounded(px(9.)).p(px(12.)).bg(rgba(0x66edc714))
                         .child(font(12.).child(path.clone()))
                         .child(row().gap(px(8.))
-                            .child(self.action("Show in Finder",move|_|{let _=std::process::Command::new("/usr/bin/open").arg("-R").arg(&bundle).spawn();}))
+                            .child(self.launch_button("Show in Finder",cx,move||launch::reveal(&bundle)))
                             .child(self.button("copy-path").child("Copy app path").on_click(move|_,_,cx|cx.write_to_clipboard(ClipboardItem::new_string(path.clone()))))))
                     .child(line())
                     .child(row().gap(px(8.))

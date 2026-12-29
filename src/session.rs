@@ -323,6 +323,7 @@ impl Session {
     }
     pub fn retry(&mut self) {
         if let Some(job) = self.recovery.take() {
+            self.message.clear();
             self.process(job)
         }
     }
@@ -378,7 +379,12 @@ impl Session {
                         self.recover(*job, "Check the original field before pasting.".into())
                     }
                 } else {
-                    self.recover(*job, "Ready to copy".into())
+                    let message = if self.message.is_empty() {
+                        "Ready to copy".to_owned()
+                    } else {
+                        self.message.clone()
+                    };
+                    self.recover(*job, message)
                 }
             }
         }
@@ -485,10 +491,18 @@ impl Session {
         if self.mic.is_some() && self.pending_focus.is_some() {
             self.target = crate::platform::PendingFocus::poll(&mut self.pending_focus);
         }
-        if self.target.is_some() && self.last_check.elapsed().as_millis() >= 300 {
+        if let Some(target) = &self.target
+            && self.last_check.elapsed().as_millis() >= 300
+        {
             self.last_check = now;
-            if !self.target.as_ref().unwrap().valid() {
-                self.target = None
+            #[cfg(target_os = "macos")]
+            let changed = target.changed();
+            #[cfg(not(target_os = "macos"))]
+            let changed = !target.valid();
+            if changed {
+                self.target = None;
+                self.message =
+                    "The original field, selection or draft changed. Copy your result.".into();
             }
         }
         if self.mic.is_some() {

@@ -5,3 +5,6 @@
 .vocalflow/
 .env
 .env.*
+
+# Legacy project folders may live under the Swift build tree.
+/.build/
