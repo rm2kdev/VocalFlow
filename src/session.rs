@@ -360,16 +360,11 @@ impl Session {
                     self.notice("No speech detected", 2)
                 } else if let Some(target) = self.target.take() {
                     #[cfg(target_os = "macos")]
-                    match target.insert(job.text()) {
-                        Ok(Some(mut insertion)) => {
-                            if insertion.poll() == Some(true) {
-                                self.cancel();
-                            } else {
-                                self.processing = Some("Inserting…");
-                                self.insertion = Some((insertion, job));
-                            }
+                    match target.prepare(job.text()) {
+                        Ok(insertion) => {
+                            self.processing = Some("Inserting…");
+                            self.insertion = Some((insertion, job));
                         }
-                        Ok(None) => self.cancel(),
                         Err(e) => self.recover(*job, e.to_string()),
                     }
                     #[cfg(not(target_os = "macos"))]
@@ -473,36 +468,36 @@ impl Session {
             }
         }
         #[cfg(target_os = "macos")]
-        if let Some((insertion, _)) = &mut self.insertion
-            && let Some(done) = insertion.poll()
+        if let Some((insertion, job)) = &mut self.insertion
+            && let Some(outcome) = insertion.poll(job.text()).transpose()
         {
             let (_, job) = self.insertion.take().unwrap();
-            if done {
-                self.cancel()
-            } else {
-                self.recover(
+            match outcome {
+                Ok(true) => self.cancel(),
+                Ok(false) => self.recover(
                     *job,
                     "Couldn’t verify insertion. Check your draft before copying the transcript."
                         .into(),
-                );
+                ),
+                Err(e) => self.recover(*job, e.to_string()),
             }
         }
         #[cfg(target_os = "macos")]
         if self.mic.is_some() && self.pending_focus.is_some() {
             self.target = crate::platform::PendingFocus::poll(&mut self.pending_focus);
         }
-        if let Some(target) = &self.target
+        if let Some(target) = &mut self.target
             && self.last_check.elapsed().as_millis() >= 300
         {
             self.last_check = now;
             #[cfg(target_os = "macos")]
-            let changed = target.changed();
+            let reason = target.change_reason();
             #[cfg(not(target_os = "macos"))]
-            let changed = !target.valid();
-            if changed {
+            let reason = (!target.valid())
+                .then_some("The original field, selection or draft changed. Copy your result.");
+            if let Some(reason) = reason {
                 self.target = None;
-                self.message =
-                    "The original field, selection or draft changed. Copy your result.".into();
+                self.message = reason.into();
             }
         }
         if self.mic.is_some() {

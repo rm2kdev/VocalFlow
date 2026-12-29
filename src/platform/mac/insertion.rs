@@ -57,14 +57,6 @@ fn writable(field: &CFType, key: &str) -> bool {
             && settable != 0
     }
 }
-const HERMES: &str = "com.nousresearch.hermes";
-
-fn chat_client(bundle: &str) -> bool {
-    matches!(
-        bundle,
-        HERMES | "com.openai.codex" | "com.openai.chat" | "com.openai.chatgpt"
-    )
-}
 
 // Empty web editors sometimes omit the caret until the first edit. There is
 // only one possible selection in an empty field. Never infer it for a draft.
@@ -80,21 +72,36 @@ fn editor_range(value: &str, reported: Option<CFRange>, rich: bool) -> Option<CF
         .then_some(range)
 }
 
-fn rich_editor(bundle: &str, field: &CFType) -> bool {
-    if chat_client(bundle) {
-        return true;
-    }
+// Native fields can replace the selection directly. A browser may expose
+// writable AXSelectedText even though only editor actions update its undo
+// stack and input events. Detect the field's environment, never the host.
+fn web_field(field: &CFType) -> bool {
+    attr(field, "AXDOMIdentifier").is_some()
+        || attr(field, "AXDOMClassList").is_some()
+        || has_ancestor(field, |node| {
+            string(node, "AXRole").as_deref() == Some("AXWebArea")
+        })
+}
+
+fn has_ancestor(field: &CFType, matches: impl Fn(&CFType) -> bool) -> bool {
     let mut node = field.clone();
-    for _ in 0..12 {
-        if string(&node, "AXRole").as_deref() == Some("AXWebArea") {
-            return true;
-        }
+    for _ in 0..32 {
         let Some(parent) = attr(&node, "AXParent") else {
             break;
         };
+        if matches(&parent) {
+            return true;
+        }
+        if parent == node {
+            break;
+        }
         node = parent;
     }
     false
+}
+
+fn use_paste(direct: bool, value_writable: bool, web: bool) -> Option<bool> {
+    (direct || value_writable).then_some(!direct || web)
 }
 
 fn menu_children(element: &CFType) -> Vec<CFType> {
@@ -177,16 +184,16 @@ pub struct Target {
     value: String,
     range: CFRange,
     paste: bool,
-    chat: bool,
+    identity: Option<FieldIdentity>,
 }
-// Electron can initially expose the whole document as the focused element.
+// A web editor can initially expose the whole document as the focused element.
 // Give its accessibility tree time to populate without blocking the mic.
 // Never search the page for an unfocused textbox or switch apps/windows.
 pub struct PendingFocus {
     pid: i32,
     app: CFType,
     window: CFType,
-    bundle: String,
+    container: Option<CFType>,
     expires: Instant,
     next: Instant,
 }
@@ -198,27 +205,79 @@ fn loading(role: Option<&str>) -> bool {
     matches!(role, None | Some("AXWebArea" | "AXGroup" | "AXWindow"))
 }
 
-fn is_composer(bundle: &str, label: &str) -> bool {
-    match bundle {
-        HERMES => label == "Message Hermes",
-        "com.openai.codex" => matches!(label, "Message Codex" | "Ask Codex"),
-        "com.openai.chat" | "com.openai.chatgpt" => {
-            matches!(label, "Message ChatGPT" | "Ask anything")
-        }
-        _ => false,
+// Web editors may recreate an accessibility object on redraw. Allow a new
+// handle only for the same DOM control under the same retained parent. The
+// focused window, value and selection are checked independently.
+struct FieldIdentity {
+    parent: CFType,
+    dom_id: String,
+    role: String,
+}
+impl FieldIdentity {
+    fn capture(field: &CFType, role: String) -> Option<Self> {
+        let dom_id = string(field, "AXDOMIdentifier").filter(|id| !id.trim().is_empty())?;
+        Some(Self {
+            parent: attr(field, "AXParent")?,
+            dom_id,
+            role,
+        })
+    }
+
+    fn matches(&self, field: &CFType, role: &str) -> bool {
+        role == self.role
+            && attr(field, "AXParent").as_ref() == Some(&self.parent)
+            && string(field, "AXDOMIdentifier").as_ref() == Some(&self.dom_id)
+            && (writable(field, "AXSelectedText") || writable(field, "AXValue"))
     }
 }
 
-fn composer_label(bundle: &str, field: &CFType) -> bool {
-    ["AXDescription", "AXPlaceholderValue", "AXTitle"]
-        .iter()
-        .filter_map(|key| string(field, key))
-        .any(|label| is_composer(bundle, &label))
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Issue {
+    Busy,
+    App,
+    Window,
+    Field,
+    Secure,
+    Draft,
+    Selection,
+    Access,
 }
 
-// A timed-out AX read can be repeated before dispatch. A mismatch is final.
-fn validate_before_write(mut read: impl FnMut() -> Option<bool>) -> bool {
-    read().or_else(read) == Some(true)
+impl Issue {
+    fn message(self) -> &'static str {
+        match self {
+            Self::Busy => "The editor didn’t return the focused field in time. Copy your result.",
+            Self::App => "The active app changed. Copy your result.",
+            Self::Window => "The active window changed. Copy your result.",
+            Self::Field => "A different control has focus. Copy your result.",
+            Self::Secure => "The field is protected. Copy your result.",
+            Self::Draft => "The draft changed while recording. Copy your result.",
+            Self::Selection => "The caret or selection moved. Copy your result.",
+            Self::Access => "Accessibility access is unavailable. Copy your result.",
+        }
+    }
+}
+
+type Check = std::result::Result<(), Issue>;
+
+fn replacement(role: Option<&str>, same_control: impl FnOnce(&str) -> bool) -> Check {
+    if loading(role) {
+        Err(Issue::Busy)
+    } else if role.is_some_and(|role| is_text(role) && same_control(role)) {
+        Ok(())
+    } else {
+        Err(Issue::Field)
+    }
+}
+
+fn validate_before_write(mut read: impl FnMut() -> Check) -> Result<()> {
+    let first = read();
+    let checked = if first == Err(Issue::Busy) {
+        read()
+    } else {
+        first
+    };
+    checked.map_err(|e| anyhow::anyhow!(e.message()))
 }
 
 impl PendingFocus {
@@ -240,12 +299,12 @@ impl PendingFocus {
             return None;
         }
         let field = field?;
-        // Only the message composer can be acquired late. A user switching
-        // to Search or a different control cancels this attempt.
-        if role.as_deref() != Some("AXTextArea") || !composer_label(&state.bundle, &field) {
+        if let Some(container) = state.container
+            && !has_ancestor(&field, |parent| parent == &container)
+        {
             return None;
         }
-        Target::from_field(state.pid, state.app, state.window, field, &state.bundle)
+        Target::from_field(state.pid, state.app, state.window, field)
     }
 }
 
@@ -268,10 +327,6 @@ impl Target {
         if pid <= 0 || pid as u32 == std::process::id() {
             return None;
         }
-        let bundle = front
-            .bundleIdentifier()
-            .map(|id| id.to_string())
-            .unwrap_or_default();
         let app = unsafe {
             let raw = AXUIElementCreateApplication(pid);
             if raw.is_null() {
@@ -280,8 +335,12 @@ impl Target {
             AXUIElementSetMessagingTimeout(raw, 0.15);
             CFType::wrap_under_create_rule(raw.cast())
         };
-        if chat_client(&bundle) {
-            // Ask Electron to expose its web controls before querying focus.
+        let window = attr(&app, "AXFocusedWindow");
+        let field = attr(&app, "AXFocusedUIElement");
+        let role = field.as_ref().and_then(|f| string(f, "AXRole"));
+        if loading(role.as_deref()) {
+            // Request accessibility detail only when the host has not exposed
+            // the focused control yet. Keep the initial window as an anchor.
             unsafe {
                 AXUIElementSetAttributeValue(
                     app.as_CFTypeRef() as _,
@@ -289,112 +348,124 @@ impl Target {
                     CFBoolean::true_value().as_CFTypeRef(),
                 );
             }
-        }
-        let window = attr(&app, "AXFocusedWindow")?;
-        let field = attr(&app, "AXFocusedUIElement");
-        if chat_client(&bundle)
-            && loading(field.as_ref().and_then(|f| string(f, "AXRole")).as_deref())
-        {
             let now = Instant::now();
+            let window = window.or_else(|| attr(&app, "AXFocusedWindow"))?;
             *pending = Some(PendingFocus {
                 pid,
                 app,
                 window,
-                bundle,
+                container: field
+                    .filter(|_| matches!(role.as_deref(), Some("AXWebArea" | "AXGroup"))),
                 expires: now + Duration::from_millis(450),
                 next: now,
             });
-            return None;
+            return PendingFocus::poll(pending);
         }
-        Self::from_field(pid, app, window, field?, &bundle)
+        Self::from_field(pid, app, window?, field?)
     }
-    fn from_field(
-        pid: i32,
-        app: CFType,
-        window: CFType,
-        field: CFType,
-        bundle: &str,
-    ) -> Option<Self> {
-        if !is_text(&string(&field, "AXRole")?)
-            || string(&field, "AXSubrole").as_deref() == Some("AXSecureTextField")
-        {
+    fn from_field(pid: i32, app: CFType, window: CFType, field: CFType) -> Option<Self> {
+        let role = string(&field, "AXRole")?;
+        if !is_text(&role) || string(&field, "AXSubrole").as_deref() == Some("AXSecureTextField") {
             return None;
         }
         let direct = writable(&field, "AXSelectedText");
-        if !direct && !writable(&field, "AXValue") {
-            return None;
-        }
-        let paste = !direct || rich_editor(bundle, &field);
+        let paste = use_paste(
+            direct,
+            !direct && writable(&field, "AXValue"),
+            direct && web_field(&field),
+        )?;
         let value = string(&field, "AXValue")?;
         let range = editor_range(&value, selection(&field), paste)?;
         Some(Self {
             pid,
             app,
             window,
+            identity: FieldIdentity::capture(&field, role),
             field,
             value,
             range,
             paste,
-            chat: chat_client(bundle),
         })
     }
 
-    // A missing AX reply is not evidence that the user switched fields.
-    // Keep the original identity on a timeout, but never write until every
-    // required attribute has been read again and still matches.
-    fn focused(&self) -> Option<bool> {
-        if !accessibility()
-            || NSWorkspace::sharedWorkspace()
-                .frontmostApplication()?
-                .processIdentifier()
-                != self.pid
-            || attr(&self.app, "AXFocusedWindow")? != self.window
-            || attr(&self.app, "AXFocusedUIElement")? != self.field
-        {
-            return Some(false);
+    fn focused(&mut self) -> Check {
+        if !accessibility() {
+            return Err(Issue::Access);
         }
-        Some(string(&self.field, "AXSubrole").as_deref() != Some("AXSecureTextField"))
+        let front = NSWorkspace::sharedWorkspace()
+            .frontmostApplication()
+            .ok_or(Issue::Busy)?;
+        if front.processIdentifier() != self.pid {
+            return Err(Issue::App);
+        }
+        if attr(&self.app, "AXFocusedWindow").ok_or(Issue::Busy)? != self.window {
+            return Err(Issue::Window);
+        }
+        let field = attr(&self.app, "AXFocusedUIElement").ok_or(Issue::Busy)?;
+        if string(&field, "AXSubrole").as_deref() == Some("AXSecureTextField") {
+            return Err(Issue::Secure);
+        }
+        if field != self.field {
+            let role = string(&field, "AXRole");
+            replacement(role.as_deref(), |role| {
+                self.identity
+                    .as_ref()
+                    .is_some_and(|id| id.matches(&field, role))
+            })?;
+            self.field = field;
+        }
+        Ok(())
     }
 
-    fn unchanged(&self) -> Option<bool> {
-        if !self.focused()? || string(&self.field, "AXValue")? != self.value {
-            return Some(false);
+    fn unchanged(&mut self) -> Check {
+        self.focused()?;
+        if string(&self.field, "AXValue").ok_or(Issue::Busy)? != self.value {
+            return Err(Issue::Draft);
         }
         let reported = selection(&self.field);
-        let current = editor_range(&self.value, reported, self.paste);
-        if reported.is_some() && current.is_none() {
-            return Some(false);
+        match editor_range(&self.value, reported, self.paste) {
+            Some(current) if current == self.range => Ok(()),
+            None if reported.is_none() => Err(Issue::Busy),
+            _ => Err(Issue::Selection),
         }
-        Some(current? == self.range)
     }
 
-    pub fn changed(&self) -> bool {
-        self.unchanged() == Some(false)
+    pub fn change_reason(&mut self) -> Option<&'static str> {
+        match self.unchanged() {
+            Ok(()) | Err(Issue::Busy) => None,
+            Err(reason) => Some(reason.message()),
+        }
     }
 
-    fn valid(&self) -> bool {
+    fn validate(&mut self) -> Result<()> {
         validate_before_write(|| self.unchanged())
     }
 
-    pub fn insert(self, text: &str) -> Result<Option<Insertion>> {
+    pub fn prepare(self, text: &str) -> Result<Insertion> {
         let start = self.range.location as usize;
         let expected = replaced(&self.value, start, start + self.range.length as usize, text)
             .context("The original selection could not be read. Copy your result.")?;
-        ensure!(self.valid(), "{CHANGED}");
-        if expected == self.value {
-            return Ok(None);
-        }
+        Ok(Insertion {
+            target: self,
+            expected,
+            clipboard: None,
+            started: Instant::now(),
+            next: Duration::ZERO,
+            dispatched: false,
+            lost_focus: false,
+            matched_since: None,
+        })
+    }
+
+    fn dispatch(&mut self, text: &str) -> Result<Option<Clipboard>> {
         // Pick one delivery method before dispatch. A delayed update must never
         // result in a second write to the editor.
         let clipboard = if self.paste {
             let mut board =
-                Clipboard::write(NSPasteboard::generalPasteboard(), text, || self.valid())?;
-            let command = if self.chat {
-                native_paste_item(&self.app)
-            } else {
-                None
-            };
-            ensure!(self.valid() && board.owned(), "{CHANGED}");
+                Clipboard::write(NSPasteboard::generalPasteboard(), text, || self.validate())?;
+            let command = native_paste_item(&self.app);
+            self.validate()?;
+            ensure!(board.owned(), "{CHANGED}");
             if let Some(item) = command {
                 // A timeout can still mean the action was delivered. Verify
                 // the draft even on error, without a second paste attempt.
@@ -423,19 +494,11 @@ impl Target {
             );
             None
         };
-        Ok(Some(Insertion {
-            target: self,
-            expected,
-            clipboard,
-            started: Instant::now(),
-            next: Duration::ZERO,
-            lost_focus: false,
-            matched_since: None,
-        }))
+        Ok(clipboard)
     }
 }
 
-const CHANGED: &str = "The original field, selection or clipboard changed. Copy your result.";
+const CHANGED: &str = "The clipboard changed before insertion. Copy your result.";
 const UNAVAILABLE: &str = "Paste is unavailable. Copy your result.";
 const PROTECTED: &str = "The clipboard could not be preserved. Copy your result manually.";
 const RESTORE: Duration = Duration::from_millis(420);
@@ -462,7 +525,7 @@ impl Clipboard {
     fn write(
         board: Retained<NSPasteboard>,
         text: &str,
-        validate: impl FnOnce() -> bool,
+        validate: impl FnOnce() -> Result<()>,
     ) -> Result<Self> {
         use objc2::runtime::NSObjectProtocol;
         if board.respondsToSelector(objc2::sel!(accessBehavior)) {
@@ -511,7 +574,8 @@ impl Clipboard {
             ),
             "{UNAVAILABLE}"
         );
-        ensure!(validate() && board.changeCount() == before, "{CHANGED}");
+        validate()?;
+        ensure!(board.changeCount() == before, "{CHANGED}");
         board.prepareForNewContentsWithOptions(NSPasteboardContentsOptions::CurrentHostOnly);
         let written = write_items(&board, &[item]);
         let guard = Self {
@@ -552,6 +616,7 @@ pub struct Insertion {
     clipboard: Option<Clipboard>,
     started: Instant,
     next: Duration,
+    dispatched: bool,
     lost_focus: bool,
     matched_since: Option<Duration>,
 }
@@ -561,12 +626,12 @@ fn restore_due(elapsed: Duration, matched: bool, lost_focus: bool) -> bool {
 }
 
 // Web editors can briefly report a draft that is subsequently rolled back.
-fn confirmed(chat: bool, since: &mut Option<Duration>, elapsed: Duration, matches: bool) -> bool {
+fn confirmed(paste: bool, since: &mut Option<Duration>, elapsed: Duration, matches: bool) -> bool {
     if !matches {
         *since = None;
         return false;
     }
-    if !chat {
+    if !paste {
         return true;
     }
     let first = *since.get_or_insert(elapsed);
@@ -583,8 +648,41 @@ fn matches_result(original: &str, actual: &str, expected: &str) -> bool {
     }
     actual != original && (actual == expected || normalize(actual) == normalize(expected))
 }
+const FOCUS_GRACE: Duration = Duration::from_millis(500);
+
+fn ready_to_dispatch(check: Check, elapsed: Duration) -> Result<bool> {
+    match check {
+        Ok(()) => Ok(true),
+        Err(Issue::Busy) if elapsed < FOCUS_GRACE => Ok(false),
+        Err(e) => anyhow::bail!(e.message()),
+    }
+}
+
 impl Insertion {
-    pub fn poll(&mut self) -> Option<bool> {
+    // Wait for accessibility to settle without blocking the panel, touching
+    // the clipboard or repeating an edit that may already have reached the app.
+    pub fn poll(&mut self, text: &str) -> Result<Option<bool>> {
+        if !self.dispatched {
+            let elapsed = self.started.elapsed();
+            if elapsed < self.next {
+                return Ok(None);
+            }
+            if !ready_to_dispatch(self.target.unchanged(), elapsed)? {
+                self.next = elapsed + Duration::from_millis(40);
+                return Ok(None);
+            }
+            if self.expected == self.target.value {
+                return Ok(Some(true));
+            }
+            self.clipboard = self.target.dispatch(text)?;
+            self.dispatched = true;
+            self.started = Instant::now();
+            self.next = Duration::ZERO;
+        }
+        Ok(self.verify())
+    }
+
+    fn verify(&mut self) -> Option<bool> {
         let elapsed = self.started.elapsed();
         if restore_due(elapsed, self.matched_since.is_some(), self.lost_focus) {
             self.clipboard = None;
@@ -597,18 +695,18 @@ impl Insertion {
             return self.clipboard.is_none().then_some(false);
         }
         match self.target.focused() {
-            Some(false) => {
+            Err(Issue::Busy) => return (elapsed >= DEADLINE).then_some(false),
+            Err(_) => {
                 self.lost_focus = true;
                 return self.clipboard.is_none().then_some(false);
             }
-            None => return (elapsed >= DEADLINE).then_some(false),
-            Some(true) => {}
+            Ok(()) => {}
         }
         let Some(actual) = string(&self.target.field, "AXValue") else {
             return (elapsed >= DEADLINE).then_some(false);
         };
         let matches = matches_result(&self.target.value, &actual, &self.expected);
-        if confirmed(self.target.chat, &mut self.matched_since, elapsed, matches) {
+        if confirmed(self.target.paste, &mut self.matched_since, elapsed, matches) {
             if let Some(board) = &mut self.clipboard {
                 board.posted = None;
             }
@@ -634,9 +732,11 @@ mod tests {
             assert!(item.setString_forType(&NSString::from_str("<b>original</b>"), &html));
             board.clearContents();
             assert!(write_items(&board, &[item]));
-            assert!(Clipboard::write(board.clone(), "unused", || false).is_err());
+            assert!(
+                Clipboard::write(board.clone(), "unused", || anyhow::bail!("changed")).is_err()
+            );
             assert_eq!(current(), "original");
-            let guard = Clipboard::write(board.clone(), "dictation", || true)?;
+            let guard = Clipboard::write(board.clone(), "dictation", || Ok(()))?;
             assert_eq!(current(), "dictation");
             drop(guard);
             assert_eq!(current(), "original");
@@ -644,7 +744,7 @@ mod tests {
                 board.stringForType(&html).unwrap().to_string(),
                 "<b>original</b>"
             );
-            let guard = Clipboard::write(board.clone(), "dictation", || true)?;
+            let guard = Clipboard::write(board.clone(), "dictation", || Ok(()))?;
             board.clearContents();
             assert!(board.setString_forType(&NSString::from_str("newer"), &plain));
             drop(guard);
@@ -653,7 +753,7 @@ mod tests {
             let concealed = NSString::from_str("org.nspasteboard.ConcealedType");
             assert!(board.setString_forType(&NSString::from_str("protected"), &concealed));
             let revision = board.changeCount();
-            assert!(Clipboard::write(board.clone(), "unused", || true).is_err());
+            assert!(Clipboard::write(board.clone(), "unused", || Ok(())).is_err());
             assert_eq!(revision, board.changeCount());
             board.clearContents();
             Ok(())
@@ -661,15 +761,13 @@ mod tests {
     }
 
     #[test]
-    fn chat_targets_require_an_editable_field() {
-        assert!(is_composer("com.openai.chat", "Ask anything"));
-        assert!(is_composer("com.openai.chatgpt", "Message ChatGPT"));
-        assert!(!is_composer("com.openai.chat", "Search"));
-        assert!(!is_composer("com.openai.codex", "Message ChatGPT"));
-        assert!(!is_composer("other", "Ask anything"));
-        assert!(chat_client("com.nousresearch.hermes"));
-        assert!(chat_client("com.openai.codex"));
-        assert!(!chat_client("com.nousresearch.hermes.setup"));
+    fn delivery_depends_only_on_the_editable_field() {
+        assert_eq!(use_paste(true, true, false), Some(false));
+        assert_eq!(use_paste(true, false, false), Some(false));
+        assert_eq!(use_paste(true, true, true), Some(true));
+        assert_eq!(use_paste(false, true, false), Some(true));
+        assert_eq!(use_paste(false, false, true), None);
+        assert_eq!(use_paste(false, false, false), None);
         assert!(loading(Some("AXWebArea")));
         assert!(!is_text("AXWebArea"));
         assert!(is_text("AXTextArea"));
@@ -679,14 +777,50 @@ mod tests {
 
     #[test]
     fn only_an_unanswered_preflight_read_can_be_rechecked() {
-        let mut reads = [None, Some(true)].into_iter();
-        assert!(validate_before_write(|| reads.next().unwrap()));
-        let mut reads = [Some(false), Some(true)].into_iter();
-        assert!(!validate_before_write(|| reads.next().unwrap()));
+        let mut reads = [Err(Issue::Busy), Ok(())].into_iter();
+        assert!(validate_before_write(|| reads.next().unwrap()).is_ok());
+        let mut reads = [Err(Issue::Field), Ok(())].into_iter();
+        assert!(validate_before_write(|| reads.next().unwrap()).is_err());
         assert_eq!(reads.len(), 1);
-        let mut reads = [None, None, Some(true)].into_iter();
-        assert!(!validate_before_write(|| reads.next().unwrap()));
+        let mut reads = [Err(Issue::Busy), Err(Issue::Busy), Ok(())].into_iter();
+        assert!(validate_before_write(|| reads.next().unwrap()).is_err());
         assert_eq!(reads.len(), 1);
+    }
+
+    #[test]
+    fn focus_wait_only_defers_an_unavailable_read() {
+        let at = Duration::from_millis;
+        assert!(!ready_to_dispatch(Err(Issue::Busy), at(0)).unwrap());
+        assert!(!ready_to_dispatch(Err(Issue::Busy), at(400)).unwrap());
+        assert!(ready_to_dispatch(Ok(()), at(440)).unwrap());
+        assert!(ready_to_dispatch(Err(Issue::Busy), at(500)).is_err());
+        for issue in [
+            Issue::App,
+            Issue::Window,
+            Issue::Secure,
+            Issue::Field,
+            Issue::Selection,
+            Issue::Draft,
+            Issue::Access,
+        ] {
+            assert!(ready_to_dispatch(Err(issue), at(0)).is_err());
+        }
+    }
+
+    #[test]
+    fn temporary_web_focus_cannot_redirect_the_transcript() {
+        assert_eq!(
+            replacement(Some("AXWebArea"), |_| panic!()),
+            Err(Issue::Busy)
+        );
+        for role in ["AXTextArea", "AXTextField", "AXComboBox"] {
+            assert_eq!(replacement(Some(role), |r| r == role), Ok(()));
+            assert_eq!(replacement(Some(role), |_| false), Err(Issue::Field));
+        }
+        assert_eq!(
+            replacement(Some("AXButton"), |_| panic!()),
+            Err(Issue::Field)
+        );
     }
 
     #[test]
@@ -709,7 +843,7 @@ mod tests {
     }
 
     #[test]
-    fn hermes_only_uses_enabled_standard_paste() {
+    fn only_enabled_standard_paste_is_used() {
         assert!(paste_command(Some("paste:"), || true));
         assert!(!paste_command(Some("paste:"), || false));
         assert!(!paste_command(Some("pasteAndMatchStyle:"), || true));
@@ -718,7 +852,7 @@ mod tests {
     }
 
     #[test]
-    fn hermes_readback_must_survive_a_draft_reset() {
+    fn paste_readback_must_survive_a_draft_reset() {
         let ms = Duration::from_millis;
         let mut since = None;
         assert!(confirmed(false, &mut since, ms(20), true));
