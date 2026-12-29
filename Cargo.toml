@@ -58,3 +58,7 @@ portable = ["dep:sherpa-onnx"]
 [dependencies.sherpa-onnx]
 version = "2.0.4"
 optional = true
+
+# Remove when gpui_http_client no longer needs xattr 0.2 through zed-async-tar.
+[patch.crates-io]
+xattr = { path = "compat/xattr" }
