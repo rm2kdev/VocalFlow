@@ -47,7 +47,13 @@ open dist/VocalFlow.app
 3. Click a text field, hold **Right Control**, speak and release. For hands-free recording, tap once to start and again to finish. **Esc** cancels.
 4. For project prompts, sign in to [a supported command-line agent](Docs/Guide.md#agent-setup-and-data-boundary) and select it in **Agent**. Choose **Projects → Connect folder** for each project. VocalFlow supports Codex, Claude Code, OpenCode and custom adapters.
 
-Every recording starts in **Dictation**. Tap **Option** once to recall your last project, tap again to cycle, or click a project in the recording window. The final selection applies to the **whole recording**. Choose Dictation before finishing to keep it local.
+### Switch projects or return to Dictation
+
+Every recording starts in **Dictation**. Tap **Option (Alt)** to recall your last project. Keep tapping to visit the other projects and return to **Dictation**. With one project, a second tap takes you straight back. You can also click any row in the recording window.
+
+<img src="Docs/NextDictation.png" width="288" alt="Studio selected with Option pointing to Dictation"> <img src="Docs/BackToDictation.png" width="288" alt="After one more Option tap, Dictation is selected and processing stays local">
+
+The final choice applies to the **whole recording**. Finish in Dictation and VocalFlow inserts your words locally without calling an agent or changing any project.
 
 ## What stays on your Mac?
 

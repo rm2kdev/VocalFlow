@@ -116,9 +116,12 @@ final class SessionTests: XCTestCase {
         shortcut.receive(.flagsChanged, code: 58, time: 1.4, flags: 0x2020)
         shortcut.receive(.flagsChanged, code: 58, time: 1.5, flags: 0x2000)
         XCTAssertEqual(session.route?.name, "A")
-        session.choose(nil)
+        shortcut.receive(.flagsChanged, code: 58, time: 1.6, flags: 0x2020)
+        shortcut.receive(.flagsChanged, code: 58, time: 1.7, flags: 0x2000)
         XCTAssertNil(session.route)
+        XCTAssertTrue(session.showingProjects)
         XCTAssertEqual(session.selected?.name, "A")
+        XCTAssertEqual(session.cycle.next(after: nil)?.name, "B")
         session.cancel()
 
         let next = Session(defaults: defaults)
@@ -134,6 +137,40 @@ final class SessionTests: XCTestCase {
         next.cancel()
         XCTAssertNil(next.route)
         XCTAssertEqual(try ProjectLibrary.load(from: defaults).selected?.name, "C")
+    }
+
+    func testOptionCanReturnToLocalDictationWithoutChangingAnyProject() async throws {
+        let id = UUID().uuidString
+        let defaults = try XCTUnwrap(UserDefaults(suiteName: id))
+        let root = FileManager.default.temporaryDirectory.appending(path: id)
+        defer {
+            defaults.removePersistentDomain(forName: id)
+            try? FileManager.default.removeItem(at: root)
+        }
+        let session = Session(defaults: defaults)
+        session.loadPreferences()
+        for name in ["Harbor", "Orchard"] {
+            let folder = root.appending(path: name)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            try session.library.connect(folder)
+        }
+        session.phase = .recording
+        let shortcut = session.shortcut
+        XCTAssertEqual(shortcut.machine.press(at: 0), .begin)
+        shortcut.receive(.flagsChanged, code: 62, time: 0.1, flags: 0)
+        for (index, name) in ["Orchard", "Harbor", nil, "Orchard", "Harbor", nil].enumerated() {
+            let time = Double(index + 1)
+            shortcut.receive(.flagsChanged, code: 58, time: time, flags: 0x20)
+            shortcut.receive(.flagsChanged, code: 58, time: time + 0.1, flags: 0)
+            XCTAssertEqual(session.route?.name, name)
+        }
+        let field = Field()
+        let run = Capture(project: session.route, samples: [1, 2, 3])
+        await session.startProcessing(run, using: pipeline, into: field).value
+        XCTAssertEqual(field.attempts, ["whole recording"])
+        XCTAssertEqual(session.phase, .idle)
+        for project in session.library.projects { XCTAssertEqual(try project.vision(), "") }
+        XCTAssertEqual(session.cycle.next(after: nil)?.name, "Harbor")
     }
 
     func testFinalChoiceReceivesWholeRecordingAndSuccessClosesImmediately() async throws {

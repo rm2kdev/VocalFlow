@@ -150,7 +150,7 @@ struct SettingsView: View {
                 }
                 Divider()
                 PreferenceRow("folder", "Switch projects with " + session.cycleKey,
-                              session.selected.map { "Tap once for " + session.library.title(for: $0) + ". Tap again to cycle." }
+                              session.selected.map { "Tap once for " + session.library.title(for: $0) + ". Keep tapping to return to Dictation." }
                               ?? "Connect a folder in Projects to get started.") {
                     Toggle("Switch projects", isOn: $session.cycleEnabled).labelsHidden()
                 }

@@ -50,12 +50,14 @@ The red dot shows hold-to-talk. A red lock means recording continues until you t
 | Release sooner | Recording stays on. Tap the key again to finish. |
 | Click the name at the bottom of the pop-up | Choose Dictation or a connected project. A checkmark identifies the current choice. |
 | Tap Option (Alt) once while recording | Open the last selected project. Press Control first. You can tap Option while holding Control or after tapping and releasing Control. |
-| Tap Option again | Cycle through connected projects in list order. The last wraps to the first. A single project stays selected. Use a clean tap under half a second. If Right Option is your activation key, use Left Option to cycle. Disable cycling in Capture if it conflicts. |
+| Tap Option again | Follow the list down through the remaining projects and back to Dictation. With one project, Option switches between that project and Dictation. The hint above the list shows the next choice. Tap for less than half a second. If Right Option is your activation key, use Left Option to cycle. Disable cycling in Capture if it conflicts. |
 | Click Dictation in the list | Return to local dictation while keeping the last project available on Option. |
 | Checkmark | Finish immediately. |
 | Escape or × | Cancel capture or processing. Escape or Discard clears a pending result. An in-progress paste must finish. Cancellation cannot recall a sent request or undo a committed Idea.md update. |
 
 **The selection at finish applies to the entire recording**, including the words spoken before switching. No project is contacted or updated as you cycle. Picking Dictation before finishing keeps the recording local. The next recording starts in Dictation. The most recent project selection is remembered even if you switch back to Dictation or cancel. If there are no projects, Option has no effect.
+
+The order stays fixed while you speak. For example, if Trail Maps was your last project, successive taps might go **Dictation → Trail Maps → Field Notes → Studio → Dictation**. Another tap in that recording starts the same cycle again. If you finish in Dictation after visiting Studio, the first tap in your next recording recalls Studio.
 
 Shortcut choices are Right Control (default), Right Option, Right Command, F18, and F19. Disable or rebind Fluid Voice’s Right Control shortcut before using it here. The listener uses macOS device-side modifier flags and ignores repeats. An ordinary chord aborts a pending hold. A quick modifier chord discards the accidental clip. The listen-only tap does not consume keys, so Escape, modifiers and function keys still reach other apps. Secure input, remapping utilities, remote desktops and keyboards without distinct side flags can interfere. Use another supported key if necessary. One recording or job runs at a time. Recording stops at 30 minutes.
 
@@ -154,3 +156,4 @@ Manual checks after granting macOS permissions
 4. Connect two temporary directories. Start in Dictation, speak, tap Option to recall the last project, tap Option again to choose the other project and finish. Check that only the final Idea.md changed and the panel disappeared after insertion. Confirm that the next capture starts in Dictation and the first Option tap recalls the project you just used. Try the same with the clickable list and with Dictation as the last choice.
 5. Set a nonexistent agent path. Confirm Dictation still works. In Project mode verify recovery, use Detect, retry in the panel and manually copy the focused result.
 6. Finish a silent recording. Check that the notice fades after two seconds. Repeat and press the activation key while the notice is visible. Confirm that the red dot or lock appears immediately and stays up past the original timeout.
+7. With two projects connected, tap Option three times while recording. Confirm the checkmark returns to Dictation and both project files stay unchanged when you finish. Repeat with one project and two taps.

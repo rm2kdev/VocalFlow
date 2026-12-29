@@ -59,6 +59,14 @@ extension AppDelegate {
                 try await Task.sleep(for: .milliseconds(300))
                 assert(overlay.frame.minY == baseline && hud.bounds.height < 100)
                 try snapshot(hud, "project-hud")
+                for _ in 1..<session.library.projects.count { session.shortcut.action(.cycle) }
+                try await Task.sleep(for: .milliseconds(250))
+                try snapshot(hud, "before-dictation")
+                session.shortcut.action(.cycle)
+                try await Task.sleep(for: .milliseconds(250))
+                assert(session.route == nil && session.showingProjects)
+                try snapshot(hud, "back-to-dictation")
+                session.choose(session.cycle.projects.first)
                 session.seconds = 1288
                 session.partial = "This is a longer preview to check how the panel handles a thought that keeps changing. Let hikers use mobile data if they ask."
                 try await Task.sleep(for: .milliseconds(200))

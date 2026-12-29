@@ -34,11 +34,6 @@ public struct ProjectLibrary: Codable, Sendable {
         return project.name + "  ·  " + project.root.deletingLastPathComponent().path
     }
 
-    public func next(after current: Project?) -> Project? {
-        guard let current, let index = projects.firstIndex(of: current) else { return selected ?? projects.first }
-        return projects[(index + 1) % projects.count]
-    }
-
     public func save(to defaults: UserDefaults) throws {
         defaults.set(try JSONEncoder().encode(self), forKey: "projectLibrary")
     }
@@ -48,5 +43,23 @@ public struct ProjectLibrary: Codable, Sendable {
         var library = try JSONDecoder().decode(Self.self, from: data)
         if library.selected == nil { library.activeID = library.projects.first?.id }
         return library
+    }
+}
+
+/// A fixed order for one recording. Remembering each new selection must not move
+/// the end of the list while the user is cycling. nil represents local Dictation.
+public struct RecordingCycle {
+    public let projects: [Project]
+
+    public init(_ library: ProjectLibrary) {
+        let all = library.projects
+        let start = all.firstIndex { $0.id == library.activeID } ?? 0
+        projects = Array(all[start...] + all[..<start])
+    }
+
+    public func next(after current: Project?) -> Project? {
+        guard let current else { return projects.first }
+        guard let i = projects.firstIndex(of: current), i + 1 < projects.count else { return nil }
+        return projects[i + 1]
     }
 }

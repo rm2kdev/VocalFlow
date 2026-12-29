@@ -76,6 +76,8 @@ final class Session: NSObject, ObservableObject {
     private var lastInput = Date()
     @Published var seconds = 0.0
     @Published var route: Project?
+    private var recordingCycle: RecordingCycle?
+    var cycle: RecordingCycle { recordingCycle ?? RecordingCycle(library) }
     @Published var showingProjects = false
     private var pickerDismissal: Task<Void, Never>?
     @Published var recoveryText = ""
@@ -177,8 +179,8 @@ final class Session: NSObject, ObservableObject {
             message = "Tap \(key.rawValue) to finish"
         case .cycle, .cycleAndFinish:
             guard phase == .recording else { return }
-            if let next = library.next(after: route) {
-                choose(next, keepOpen: true)
+            if !library.projects.isEmpty {
+                choose(cycle.next(after: route), keepOpen: true)
                 if action == .cycle { brieflyShowPicker() }
             }
             if action == .cycleAndFinish { finish() }
@@ -193,6 +195,7 @@ final class Session: NSObject, ObservableObject {
     func choose(_ project: Project?, keepOpen: Bool = false) {
         guard phase == .recording else { return }
         keepPickerOpen()
+        if recordingCycle == nil { recordingCycle = RecordingCycle(library) }
         if let project, project.id != library.activeID, library.projects.contains(project) { library.select(project.id) }
         route = project
         showingProjects = keepOpen
@@ -230,6 +233,7 @@ final class Session: NSObject, ObservableObject {
         recoveryText = ""
         pending = nil
         route = nil
+        recordingCycle = nil
         destination = nil
         message = ""
         showingProjects = false
@@ -328,6 +332,7 @@ final class Session: NSObject, ObservableObject {
         meter = nil
         previewTask?.cancel()
         previewTask = nil
+        recordingCycle = nil
         partial = ""
         showingCaption = false
         locked = false

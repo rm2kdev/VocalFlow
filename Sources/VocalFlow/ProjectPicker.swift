@@ -12,13 +12,17 @@ struct RecordingProjects: View {
             HStack {
                 Text("Entire recording").fontWeight(.medium)
                 Spacer()
-                if session.cycleEnabled { Text(session.cycleKey + " to cycle") }
+                if session.cycleEnabled {
+                    let next = session.cycle.next(after: session.route)?.name ?? "Dictation"
+                    Text(session.cycleKey + " → " + next)
+                        .lineLimit(1).truncationMode(.middle).help(next)
+                }
             }.font(.caption).foregroundStyle(.white.opacity(0.7)).padding(.horizontal, 10)
             ScrollViewReader { reader in
                 ScrollView {
                     VStack(spacing: 0) {
                         row(nil)
-                        ForEach(session.library.projects) { row($0) }
+                        ForEach(session.cycle.projects) { row($0) }
                     }
                 }
                 .frame(height: CGFloat(min(6, 1 + session.library.projects.count)) * 30)
