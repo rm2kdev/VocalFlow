@@ -1,0 +1,9 @@
+.build/
+.swiftpm/
+.DS_Store
+dist/
+.vocalflow/
+.env
+.env.*
+*.xcuserstate
+xcuserdata/
