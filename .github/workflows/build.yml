@@ -1,6 +1,7 @@
 name: VocalFlow
 on:
   push:
+    branches: ['**']
   pull_request:
   workflow_dispatch:
 
@@ -12,12 +13,18 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [macos-latest, windows-latest, ubuntu-24.04]
+        # The hosted arm64 pool repeatedly timed out before assigning a runner.
+        # Test on Intel and use Xcode to build both slices of the universal app.
+        os: [macos-26-intel, windows-latest, ubuntu-24.04]
     runs-on: ${{ matrix.os }}
     env:
+      RUSTUP_TOOLCHAIN: stable
       CARGO_PROFILE_RELEASE_OPT_LEVEL: '2'
+      MACOSX_DEPLOYMENT_TARGET: '15.0'
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - name: Install Linux libraries
         if: runner.os == 'Linux'
         run: bash packaging/linux/dependencies.sh
@@ -25,29 +32,76 @@ jobs:
         if: runner.os == 'Windows'
         run: '"LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV'
       - run: rustup update stable --no-self-update
-      - run: cargo +stable test --release --locked
-      - name: Package macOS
+      - name: Install Apple silicon target
+        if: runner.os == 'macOS'
+        run: rustup target add aarch64-apple-darwin
+      - id: rust
+        shell: bash
+        run: echo "version=$(rustc -V | cut -d ' ' -f 2)" >> "$GITHUB_OUTPUT"
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            target
+          key: native-${{ matrix.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+      - run: cargo test --release --locked
+      - name: Package and verify universal macOS app
         if: runner.os == 'macOS'
         run: |
-          packaging/macos/build.sh
-          ditto -c -k --keepParent 'dist/VocalFlow.app' dist/VocalFlow-macOS.zip
-      - name: Package Linux
+          SIGN_IDENTITY=- packaging/macos/build.sh --universal
+          ditto -c -k --keepParent dist/VocalFlow.app dist/VocalFlow-macOS-universal.zip
+          ditto -x -k dist/VocalFlow-macOS-universal.zip "$RUNNER_TEMP/unpacked"
+          app="$RUNNER_TEMP/unpacked/VocalFlow.app"
+          lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/VocalFlow"
+          codesign --verify --deep --strict "$app"
+          "$app/Contents/MacOS/VocalFlow" --version
+      - name: Package and verify Linux
         if: runner.os == 'Linux'
-        run: |
-          cargo +stable build --release --locked
-          mkdir -p dist
-          tar -czf dist/VocalFlow-linux.tar.gz -C "$PWD/target/release" vocalflow -C "$PWD/packaging/linux" dev.rm2k.VocalFlowRust.desktop
-      - name: Package Windows
+        run: bash packaging/linux/build.sh
+      - name: Package and verify Windows
         if: runner.os == 'Windows'
         run: |
-          cargo +stable build --release --locked
+          cargo build --release --locked
           New-Item -ItemType Directory -Force dist
-          Copy-Item target/release/vocalflow.exe dist/
-      - uses: actions/upload-artifact@v4
+          Copy-Item target/release/vocalflow.exe dist/VocalFlow-Windows-x64.exe
+          $process = Start-Process dist/VocalFlow-Windows-x64.exe -ArgumentList '--version' -Wait -PassThru
+          if ($process.ExitCode -ne 0) { throw "Application load failed: $($process.ExitCode)" }
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: VocalFlow-${{ runner.os }}-${{ runner.arch }}
+          name: VocalFlow-${{ runner.os }}
           path: |
             dist/*.zip
             dist/*.exe
             dist/*.tar.gz
+            dist/*.deb
           if-no-files-found: error
+
+  release:
+    needs: native
+    if: github.ref == 'refs/heads/main' && github.event_name != 'pull_request'
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    concurrency: publish-vocalflow
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check for a new stable version
+        id: release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: bash packaging/release.sh check
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        if: steps.release.outputs.tag
+        with:
+          pattern: VocalFlow-*
+          merge-multiple: true
+          path: dist
+      - name: Publish tested packages and SHA-256 checksums
+        if: steps.release.outputs.tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.release.outputs.tag }}
+        run: bash packaging/release.sh publish

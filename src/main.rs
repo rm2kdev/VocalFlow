@@ -30,7 +30,12 @@ impl Stop {
 }
 fn main() -> anyhow::Result<()> {
     let mut args = std::env::args_os().skip(1);
-    if args.next().as_deref() == Some(std::ffi::OsStr::new("--import-model")) {
+    let command = args.next();
+    if command.as_deref() == Some(std::ffi::OsStr::new("--version")) {
+        println!("VocalFlow {}", env!("CARGO_PKG_VERSION"));
+        return Ok(());
+    }
+    if command.as_deref() == Some(std::ffi::OsStr::new("--import-model")) {
         let file = args
             .next()
             .ok_or_else(|| anyhow::anyhow!("Specify the Fluid Speech Pro directory"))?;

@@ -6,7 +6,22 @@ Tap **Option** or **Alt** while recording to turn your dictation into a project 
 
 <img src="Docs/Dictation.png" width="288" alt="Local dictation with a live transcript and microphone levels"> <img src="Docs/Project.png" width="288" alt="The same recording switched to the Trail Maps project">
 
-[Build VocalFlow](#build) · [First recording](#first-recording) · [User guide](Docs/Guide.md) · [Privacy and insertion](#automatic-insertion)
+[Download](#download) · [Build from source](#build) · [First recording](#first-recording) · [User guide](Docs/Guide.md) · [Privacy and insertion](#automatic-insertion)
+
+## Download
+
+Choose a [release](https://github.com/rm2kdev/VocalFlow/releases/latest) for your computer. No compiler or GitHub account is required.
+
+| Platform | Download | Install |
+| --- | --- | --- |
+| macOS 15+, Apple silicon or Intel | [Universal ZIP](https://github.com/rm2kdev/VocalFlow/releases/latest/download/VocalFlow-macOS-universal.zip) | Unzip, move VocalFlow to Applications and open it. |
+| Windows x64 | [Windows app](https://github.com/rm2kdev/VocalFlow/releases/latest/download/VocalFlow-Windows-x64.exe) | Save the executable in a permanent folder and run it. |
+| Ubuntu 24.04 x64 | [Debian package](https://github.com/rm2kdev/VocalFlow/releases/latest/download/VocalFlow-Linux-x64.deb) | Open in your package installer or run `sudo apt install ./VocalFlow-Linux-x64.deb` in the download folder. |
+| Linux x64 with compatible libraries | [Tarball](https://github.com/rm2kdev/VocalFlow/releases/latest/download/VocalFlow-Linux-x64.tar.gz) | Extract and run `./vocalflow`. See [Linux requirements](#linux). |
+
+Public Mac builds use an ad hoc signature and are not notarized. See [Apple’s guidance on opening downloaded apps](https://support.apple.com/en-us/102445) if macOS blocks launch. The Windows build is unsigned and may show a publisher warning. [SHA-256 checksums](https://github.com/rm2kdev/VocalFlow/releases/latest/download/SHA256SUMS.txt) are included with each release.
+
+Allow microphone access. On macOS, grant Input Monitoring and Accessibility as well, then reopen VocalFlow. Choose **Capture → Speech → Get model…** to download the local speech model (about 650 MB on Mac or 800 MB on Windows and Linux). [Make your first recording](#first-recording).
 
 ## Upgrading from the Mac app
 
@@ -35,7 +50,7 @@ cd VocalFlow
 
 ### macOS
 
-Use macOS 15 or later on Apple silicon with Xcode and its command line tools. For repeat local builds, save the name or SHA-1 identifier of an installed Apple Development signing identity in the ignored file `.macos-sign-identity` at this folder’s root. You can also set `SIGN_IDENTITY` to override it. If neither is configured, the build script uses an ad hoc signature. It uses runtime Metal shader compilation for GPUI.
+Use macOS 15 or later on Apple silicon or Intel with Xcode and its command line tools. For repeat local builds, save the name or SHA-1 identifier of an installed Apple Development signing identity in the ignored file `.macos-sign-identity` at this folder’s root. You can also set `SIGN_IDENTITY` to override it. If neither is configured, the build script uses an ad hoc signature. It uses runtime Metal shader compilation for GPUI.
 
 ```sh
 source "$HOME/.cargo/env"
@@ -135,5 +150,11 @@ cargo test --release --locked real_speech -- --ignored
 To run the same test through ONNX, put the seven required files in `target/fluid-onnx/` and run `cargo test --release --locked --features portable real_speech -- --ignored` with the same WAV file.
 
 The test checks dictation, silence and, on Unix, project refinement with a local fixture CLI. No signed-in account is used. [Native CI](.github/workflows/build.yml) builds and tests each target on its own runner. Before distributing builds, verify microphone permission, tap and hold, project switching, cancellation, changed-focus recovery and draft insertion on each target desktop.
+
+### Publishing releases
+
+The [build workflow](.github/workflows/build.yml) runs tests and packages the apps on every branch push and pull request. The Intel Mac runner tests the Intel build and cross-compiles the Apple silicon slice. It checks both architectures and verifies the signed app after unpacking the ZIP.
+
+To publish, increase the stable `X.Y.Z` version in Cargo.toml, update Cargo.lock and the macOS Info.plist version and build number, then merge to `main`. Once all three jobs pass, GitHub creates `vX.Y.Z` at the tested commit with the four downloads and SHA-256 checksums. Existing releases are left alone. Run the workflow manually on `main` to retry a failed build. Changes to other branches and pull requests never publish.
 
 VocalFlow is [MIT licensed](LICENSE). [Fluid Speech Pro by FluidVoice Labs](https://fluidvoice.com/fluid/blog/fluidspeech-pro) is based on NVIDIA Parakeet TDT 0.6B v3 and Moondream Parakeet Ultra. VocalFlow uses the published weights unchanged under [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/).

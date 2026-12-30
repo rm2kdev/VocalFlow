@@ -8,6 +8,14 @@ if [ "${1:-}" = --debug ]; then
 else
     cargo build --locked --release
 fi
+if [ "${1:-}" = --universal ]; then
+    case "$(uname -m)" in
+        x86_64) other=aarch64-apple-darwin ;;
+        arm64) other=x86_64-apple-darwin ;;
+        *) exit 1 ;;
+    esac
+    cargo build --release --locked --target "$other"
+fi
 
 # Keep developer signing opt-in and local. Never fall back to ad hoc when
 # a configured identity is unavailable, as that invalidates privacy grants.
@@ -27,7 +35,12 @@ dest="dist/VocalFlow.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 cp packaging/macos/Info.plist "$app/Contents/"
 cp packaging/macos/VocalFlow.icns "$app/Contents/Resources/"
-cp "target/$profile/vocalflow" "$app/Contents/MacOS/VocalFlow"
+binary="$app/Contents/MacOS/VocalFlow"
+if [ "${1:-}" = --universal ]; then
+    lipo -create "target/$profile/vocalflow" "target/$other/$profile/vocalflow" -output "$binary"
+else
+    cp "target/$profile/vocalflow" "$binary"
+fi
 codesign --force --timestamp=none --sign "$identity" "$app"
 codesign --verify --strict "$app"
 
