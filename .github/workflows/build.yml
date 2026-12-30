@@ -28,9 +28,12 @@ jobs:
       - name: Install Linux libraries
         if: runner.os == 'Linux'
         run: bash packaging/linux/dependencies.sh
-      - name: Locate Windows Clang
+      - name: Configure Windows Clang and link the C runtime into the app
         if: runner.os == 'Windows'
-        run: '"LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV'
+        run: |
+          "LIBCLANG_PATH=C:\Program Files\LLVM\bin" >> $env:GITHUB_ENV
+          "CARGO_BUILD_TARGET=x86_64-pc-windows-msvc" >> $env:GITHUB_ENV
+          "CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS=-C target-feature=+crt-static" >> $env:GITHUB_ENV
       - run: rustup update stable --no-self-update
       - name: Install Apple silicon target
         if: runner.os == 'macOS'
@@ -44,7 +47,7 @@ jobs:
             ~/.cargo/registry
             ~/.cargo/git
             target
-          key: native-${{ matrix.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}
+          key: native-${{ matrix.os }}-${{ steps.rust.outputs.version }}-${{ hashFiles('Cargo.lock', 'Cargo.toml') }}${{ runner.os == 'Windows' && '-static' || '' }}
       - run: cargo test --release --locked
       - name: Package and verify universal macOS app
         if: runner.os == 'macOS'
@@ -64,7 +67,10 @@ jobs:
         run: |
           cargo build --release --locked
           New-Item -ItemType Directory -Force dist
-          Copy-Item target/release/vocalflow.exe dist/VocalFlow-Windows-x64.exe
+          Copy-Item target/x86_64-pc-windows-msvc/release/vocalflow.exe dist/VocalFlow-Windows-x64.exe
+          $imports = & "$env:LIBCLANG_PATH\llvm-readobj.exe" --coff-imports dist/VocalFlow-Windows-x64.exe
+          if ($LASTEXITCODE -ne 0 -or !$imports) { throw "Cannot inspect executable" }
+          if ($imports -match 'Name: (vcruntime|msvcp|concrt)\d+.*\.dll') { throw "External Visual C++ runtime required" }
           $process = Start-Process dist/VocalFlow-Windows-x64.exe -ArgumentList '--version' -Wait -PassThru
           if ($process.ExitCode -ne 0) { throw "Application load failed: $($process.ExitCode)" }
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
