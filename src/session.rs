@@ -30,6 +30,18 @@ enum Install {
     Progress(u8),
     Loaded(Result<Engine>),
 }
+
+const ATTENTION_IDLE: Duration = Duration::from_secs(2);
+const ATTENTION_FADE: Duration = Duration::from_millis(180);
+
+// Dismissing a warning must not discard the only copy of a failed recording.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum RecoveryPanel {
+    Open,
+    FadeAt(Instant),
+    Hidden,
+}
+
 pub struct Session {
     pub settings: Settings,
     pub page: Page,
@@ -55,6 +67,7 @@ pub struct Session {
     picker_until: Option<Instant>,
     pub processing: Option<&'static str>,
     pub recovery: Option<Job>,
+    recovery_panel: RecoveryPanel,
     pub message: String,
     pub expires: Option<Instant>,
     #[cfg(target_os = "macos")]
@@ -121,6 +134,7 @@ impl Session {
             picker_until: None,
             processing: None,
             recovery: None,
+            recovery_panel: RecoveryPanel::Open,
             message: String::new(),
             expires: None,
             #[cfg(target_os = "macos")]
@@ -171,9 +185,44 @@ impl Session {
         self.mic.is_some() || self.processing.is_some()
     }
     pub fn visible(&self) -> bool {
-        self.busy() || self.expires.is_some()
+        self.busy() || (self.expires.is_some() && !self.recovery_hidden())
+    }
+    pub fn recovery_hidden(&self) -> bool {
+        self.recovery_panel == RecoveryPanel::Hidden
+    }
+    pub fn can_start(&self) -> bool {
+        !self.busy() && (self.recovery.is_none() || self.recovery_hidden())
+    }
+    pub fn ready_to_copy(&self) -> bool {
+        self.recovery.as_ref().is_some_and(|job| job.done) && self.message == "Ready to copy"
+    }
+    pub fn review_recovery(&mut self) {
+        if self.recovery_hidden() {
+            self.recovery_panel = RecoveryPanel::Open;
+        }
+    }
+    pub fn recovery_activity(&mut self, now: Instant) {
+        if let RecoveryPanel::FadeAt(at) = &mut self.recovery_panel {
+            *at = now + ATTENTION_IDLE;
+        }
+    }
+    pub fn recovery_opacity(&self, now: Instant) -> f32 {
+        match self.recovery_panel {
+            RecoveryPanel::Open => 1.,
+            RecoveryPanel::Hidden => 0.,
+            RecoveryPanel::FadeAt(at) => {
+                let t = (now.saturating_duration_since(at).as_secs_f32()
+                    / ATTENTION_FADE.as_secs_f32())
+                .min(1.);
+                1. - t * t * (3. - 2. * t)
+            }
+        }
     }
     pub fn cancel(&mut self) {
+        self.gesture.reset();
+        self.clear_capture();
+    }
+    fn clear_capture(&mut self) {
         self.stop.cancel();
         self.preview_stop.cancel();
         self.mic = None;
@@ -187,10 +236,10 @@ impl Session {
         self.selected = 0;
         self.processing = None;
         self.recovery = None;
+        self.recovery_panel = RecoveryPanel::Open;
         self.expires = None;
         self.picker = false;
         self.picker_until = None;
-        self.gesture.reset();
         self.caption.clear();
         self.caption_shown = false;
         self.message.clear();
@@ -204,8 +253,12 @@ impl Session {
         self.expires = Some(Instant::now() + Duration::from_secs(secs));
     }
     pub fn begin(&mut self, manual: bool) {
-        if self.mic.is_some() || self.processing.is_some() || self.recovery.is_some() {
+        if !self.can_start() {
             return;
+        }
+        if self.recovery_hidden() {
+            // Retire old preview events without resetting the new key-down.
+            self.clear_capture();
         }
         self.expires = None;
         self.message.clear();
@@ -315,14 +368,21 @@ impl Session {
         });
     }
     fn recover(&mut self, job: Job, message: String) {
+        let now = Instant::now();
         self.target = None;
         self.processing = None;
         self.recovery = Some(job);
         self.message = message;
-        self.expires = Some(Instant::now() + Duration::from_secs(300));
+        self.expires = Some(now + Duration::from_secs(300));
+        self.recovery_panel = if self.ready_to_copy() {
+            RecoveryPanel::Open
+        } else {
+            RecoveryPanel::FadeAt(now + ATTENTION_IDLE)
+        };
     }
     pub fn retry(&mut self) {
         if let Some(job) = self.recovery.take() {
+            self.recovery_panel = RecoveryPanel::Open;
             self.message.clear();
             self.process(job)
         }
@@ -341,7 +401,10 @@ impl Session {
         })();
         match result {
             Ok(()) => self.cancel(),
-            Err(e) => self.message = format!("Copy failed. {e}"),
+            Err(e) => {
+                self.message = format!("Copy failed. {e}");
+                self.recovery_panel = RecoveryPanel::FadeAt(Instant::now() + ATTENTION_IDLE);
+            }
         }
     }
     fn update_job(&mut self, event: Event) {
@@ -413,15 +476,24 @@ impl Session {
             });
         }
     }
-    pub fn tick(&mut self) {
-        let now = Instant::now();
+    fn update_timeouts(&mut self, now: Instant) {
         if self.expires.is_some_and(|until| now >= until) {
             self.cancel()
+        } else if let RecoveryPanel::FadeAt(at) = self.recovery_panel
+            && now >= at + ATTENTION_FADE
+        {
+            self.recovery_panel = RecoveryPanel::Hidden;
+            self.selected = 0;
+            self.order.clear();
         }
         if self.picker_until.is_some_and(|until| now >= until) {
             self.picker = false;
             self.picker_until = None
         }
+    }
+    pub fn tick(&mut self) {
+        let now = Instant::now();
+        self.update_timeouts(now);
         let keys = self.keyboard.poll(self.settings.key, self.settings.cycle);
         #[cfg(not(target_os = "macos"))]
         let keys = Some((keys, now));
@@ -438,7 +510,7 @@ impl Session {
             match action {
                 Action::Cancel => self.cancel(),
                 Action::Start => {
-                    if self.recovery.is_some() || self.processing.is_some() {
+                    if !self.can_start() {
                         self.gesture.reset()
                     } else {
                         self.begin(false)
@@ -512,5 +584,75 @@ impl Drop for Session {
     fn drop(&mut self) {
         self.cancel();
         self.stop_install();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn attention() -> (Session, Instant) {
+        let mut s = Session::from_settings(Settings::default(), false);
+        s.recover(Job::default(), "Transcription failed".into());
+        let RecoveryPanel::FadeAt(at) = s.recovery_panel else {
+            panic!("warning must auto-dismiss");
+        };
+        (s, at - Duration::from_secs(2))
+    }
+
+    #[test]
+    fn idle_warning_fades_then_allows_the_next_recording() {
+        let (mut s, start) = attention();
+        let at = start + Duration::from_secs(2);
+        s.update_timeouts(at);
+        assert!(s.visible());
+        assert!(!s.can_start());
+        assert_eq!(s.recovery_opacity(at), 1.);
+        assert_eq!(s.recovery_opacity(at + ATTENTION_FADE / 2), 0.5);
+        s.update_timeouts(at + ATTENTION_FADE);
+        assert!(!s.visible());
+        assert!(s.can_start());
+        assert!(s.recovery.is_some());
+        assert_eq!(s.recovery_opacity(at + ATTENTION_FADE), 0.);
+        s.update_timeouts(start + Duration::from_secs(300));
+        assert!(s.recovery.is_none());
+        assert!(!s.recovery_hidden());
+    }
+
+    #[test]
+    fn interaction_resets_fade_without_extending_retention() {
+        let (mut s, start) = attention();
+        let expires = s.expires;
+        let moved = start + Duration::from_millis(2050);
+        s.recovery_activity(moved);
+        s.update_timeouts(moved + Duration::from_millis(1999));
+        assert_eq!(s.recovery_opacity(moved + ATTENTION_IDLE), 1.);
+        assert!(s.visible());
+        s.update_timeouts(moved + ATTENTION_IDLE + ATTENTION_FADE);
+        assert!(!s.visible());
+        s.review_recovery();
+        s.update_timeouts(moved + Duration::from_secs(10));
+        assert!(s.visible());
+        assert_eq!(s.expires, expires);
+        s.cancel();
+        assert!(s.can_start());
+        assert!(!s.visible());
+    }
+
+    #[test]
+    fn ready_to_copy_and_other_notices_keep_their_own_timeouts() {
+        let mut s = Session::from_settings(Settings::default(), false);
+        let mut job = Job::default();
+        job.done = true;
+        s.recover(job, "Ready to copy".into());
+        s.update_timeouts(Instant::now() + Duration::from_secs(3));
+        assert!(s.ready_to_copy());
+        assert!(s.visible());
+        s.notice("No microphone", 5);
+        let end = s.expires.unwrap();
+        s.update_timeouts(end - Duration::from_secs(1));
+        assert!(s.visible());
+        s.update_timeouts(end);
+        assert!(!s.visible());
     }
 }

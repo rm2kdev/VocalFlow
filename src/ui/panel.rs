@@ -1,4 +1,5 @@
 use super::*;
+use std::time::Instant;
 #[derive(Default)]
 pub(super) struct Bar {
     picker: ScrollHandle,
@@ -33,7 +34,7 @@ pub(super) fn height(s: &Session) -> u32 {
         return 0;
     }
     if let Some(job) = &s.recovery {
-        let msg = if job.done && s.message == "Ready to copy" {
+        let msg = if s.ready_to_copy() {
             job.text()
         } else {
             &s.message
@@ -309,7 +310,14 @@ impl View {
                 .unwrap()
                 .saturating_duration_since(std::time::Instant::now())
                 .as_secs();
-            let ready = job.done && s.message == "Ready to copy";
+            let ready = s.ready_to_copy();
+            let activity = || {
+                let shared = self.shared.clone();
+                move || shared.borrow_mut().recovery_activity(Instant::now())
+            };
+            let moved = activity();
+            let pressed = activity();
+            let scrolled = activity();
             let action = |name: &'static str, click: fn(&mut Session)| {
                 self.press(name, click)
                     .h(px(16.))
@@ -345,6 +353,9 @@ impl View {
             }
             let msg = if ready { job.text() } else { &s.message };
             return panel
+                .opacity(s.recovery_opacity(Instant::now()))
+                .on_mouse_move(move |_, _, _| moved())
+                .on_mouse_down(MouseButton::Left, move |_, _, _| pressed())
                 .p(px(16.))
                 .gap(px(12.))
                 .child(
@@ -361,7 +372,11 @@ impl View {
                             "Needs attention"
                         }))
                         .child(div().flex_1())
-                        .child(font(12.).opacity(0.7).child("Clears in"))
+                        .child(font(12.).opacity(0.7).child(if ready {
+                            "Clears in"
+                        } else {
+                            "Kept for"
+                        }))
                         .child(font(12.).w(px(42.)).child(format!(
                             "{}:{:02}",
                             seconds / 60,
@@ -371,6 +386,7 @@ impl View {
                 .child(
                     font(12.)
                         .id("result")
+                        .on_scroll_wheel(move |_, _, _| scrolled())
                         .text_color(rgb(0xdadada))
                         .flex_1()
                         .overflow_y_scroll()

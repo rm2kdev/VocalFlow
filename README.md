@@ -85,7 +85,7 @@ The icon turns red while recording. Choose **Finish recording** to process your 
 
 On macOS, the bar opens on the screen containing the pointer when you start dictating. The bar stays on that display as the live transcript and project picker expand. Move the pointer to the desired screen before pressing the shortcut.
 
-Audio stays in memory for at most 30 minutes of recording at 16 kHz mono. Previews use a rolling ten seconds. The final pass uses the full clip. The optional English filler filter can change deliberate hesitations. The result of a failed step is available in memory for five minutes. Retry resumes at the failed stage and returns text for manual copying. Cancellation cannot recall a request already sent or reverse an update already committed.
+Audio stays in memory for at most 30 minutes of recording at 16 kHz mono. Previews use a rolling ten seconds. The final pass uses the full clip. The optional English filler filter can change deliberate hesitations. **Needs attention** fades after two idle seconds. Choose **Review last result** in the tray menu or Capture settings to recover it for up to five minutes or until you start another recording. Retry resumes at the failed stage and returns text for manual copying. Cancellation cannot recall a request already sent or reverse an update already committed.
 
 ### Automatic insertion
 

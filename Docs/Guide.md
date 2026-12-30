@@ -29,7 +29,11 @@ See [automatic insertion](../README.md#automatic-insertion) for platform support
 
 ### One-time recovery
 
-VocalFlow has no saved capture history. VocalFlow keeps audio, the waveform, preview text, transcript and focused prompt in memory. The 30-minute limit corresponds to about 115 MB of mono float samples before allocation overhead. One failed recording stays available in memory for five minutes. The countdown starts when recovery appears. Resolve it before recording again.
+VocalFlow has no saved capture history. VocalFlow keeps audio, the waveform, preview text, transcript and focused prompt in memory. The 30-minute limit corresponds to about 115 MB of mono float samples before allocation overhead.
+
+**Needs attention** fades after two seconds of inactivity. Moving the pointer over the warning, clicking or scrolling restarts the two seconds. Choose **Review last result** from the tray menu or Capture settings to reopen it. A reopened result and **Ready to copy** stay visible until resolved or expired.
+
+The last failed recording stays in memory for up to five minutes from the original warning. Starting another recording after the warning fades clears that result.
 
 - An interrupted microphone with captured audio or a failed transcription leaves the audio in memory for Retry. A completed transcription releases the audio, including when the recognizer found no speech.
 - Failed refinement leaves text to copy or retry. A failed project write can retain a refined candidate. Retry uses the same project and the agent currently shown on the Retry button. If the idea changed, review it before restating the correction.

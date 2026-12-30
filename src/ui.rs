@@ -604,6 +604,9 @@ impl View {
                 "Capture",
                 "Every recording starts in Dictation. Choose a project while you speak.",
             ))
+            .when(s.recovery_hidden(), |e| {
+                e.child(row().child(self.action("Review last result", Session::review_recovery)))
+            })
             .child(recording)
             .child(speech)
             .child(access)
@@ -1566,7 +1569,8 @@ pub fn run(cx: &mut App) {
                         s.status = format!("Tray update failed. {e}");
                     }
                     let h = panel::height(&s);
-                    let recording = s.mic.is_some();
+                    let animate = s.mic.is_some()
+                        || (h > 0 && s.recovery_opacity(std::time::Instant::now()) < 1.);
                     let refresh = recheck
                         || visible != s.visible()
                         || ticks.is_multiple_of(if s.progress.is_some() { 6 } else { 45 });
@@ -1626,7 +1630,7 @@ pub fn run(cx: &mut App) {
                         }
                     }
                     if let Some(p) = panel
-                        && (recording || ticks.is_multiple_of(3))
+                        && (animate || ticks.is_multiple_of(3))
                     {
                         let _ = p.update(cx, |_, _, cx| cx.notify());
                     }

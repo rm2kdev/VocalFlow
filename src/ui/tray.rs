@@ -16,6 +16,7 @@ enum Phase {
     Recording,
     Processing,
     Recovery,
+    HiddenRecovery,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -33,6 +34,8 @@ impl Status {
             Phase::Recording
         } else if s.processing.is_some() {
             Phase::Processing
+        } else if s.recovery_hidden() {
+            Phase::HiddenRecovery
         } else if s.recovery.is_some() {
             Phase::Recovery
         } else {
@@ -64,6 +67,11 @@ impl Status {
             Phase::Recording => &[("finish", "Finish recording"), ("cancel", "Cancel")],
             Phase::Processing => &[("cancel", "Cancel")],
             Phase::Recovery => &[("discard", "Discard")],
+            Phase::HiddenRecovery => &[
+                ("start", "Start dictation"),
+                ("review", "Review last result"),
+                ("discard", "Discard"),
+            ],
         }
     }
     fn menu(&self, projects: &[Project]) -> Result<Menu> {
@@ -270,13 +278,14 @@ pub(super) fn command(s: &mut Session, id: &str) -> Option<Page> {
         "open" => return Some(Page::Capture),
         "projects" => return Some(Page::Projects),
         "finish" => s.finish(),
-        "start" if !s.busy() && s.recovery.is_none() => {
+        "start" if s.can_start() => {
             if s.engine.is_none() {
                 return Some(Page::Capture);
             }
             s.begin(true)
         }
         "cancel" if s.busy() => s.cancel(),
+        "review" => s.review_recovery(),
         "discard" if s.recovery.is_some() => s.cancel(),
         _ => {
             if !s.busy()
@@ -362,5 +371,12 @@ mod tests {
         status.phase = Phase::Recovery;
         assert!(!status.busy());
         assert_eq!(status.controls(), &[("discard", "Discard")]);
+        status.phase = Phase::HiddenRecovery;
+        assert!(status.controls().contains(&("start", "Start dictation")));
+        assert!(
+            status
+                .controls()
+                .contains(&("review", "Review last result"))
+        );
     }
 }
