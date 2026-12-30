@@ -56,7 +56,8 @@ jobs:
           ditto -c -k --keepParent dist/VocalFlow.app dist/VocalFlow-macOS-universal.zip
           ditto -x -k dist/VocalFlow-macOS-universal.zip "$RUNNER_TEMP/unpacked"
           app="$RUNNER_TEMP/unpacked/VocalFlow.app"
-          lipo -verify_arch x86_64 arm64 "$app/Contents/MacOS/VocalFlow"
+          lipo "$app/Contents/MacOS/VocalFlow" -verify_arch x86_64
+          lipo "$app/Contents/MacOS/VocalFlow" -verify_arch arm64
           codesign --verify --deep --strict "$app"
           "$app/Contents/MacOS/VocalFlow" --version
       - name: Package and verify Linux
